@@ -83,7 +83,7 @@ These flags control the shape of the load ramp — how many users to test, how l
 </ParamField>
 
 <ParamField query="--repeat" type="integer" default="1">
-  Run the full ramp N times and pool the results. Multiple ramps tighten the confidence band (`verdict.confidence`) by averaging out transient spikes. Use `--repeat 3` whenever `verdict.confidence.stable` is `false` or the bottleneck class came back `"unknown"`.
+  Run the full ramp N times and pool the results. Multiple ramps tighten the confidence band (`verdict.confidence`) by averaging out transient spikes. Use `--repeat 3` whenever `verdict.confidence.stable` is `false` or the bottleneck class came back `"unknown"`. A stage where more than half of the responses fail stops the whole run, so `--repeat` does not start another ramp at a target that is already failing.
 
   ```bash
   # Pool 3 ramps for a tighter verdict

@@ -503,7 +503,8 @@ async def run_loadtest(
 ) -> tuple[list[StageResult], str | None]:
     """Preflight the target, then ramp through `levels`, spreading each stage's
     load across `targets`. Stops early once a stage is more than `hard_stop_rate`
-    failed. Returns (stages, warning).
+    failed, and a hard stop ends the whole run, including any remaining `repeat`
+    ramps. Returns (stages, warning).
 
     A host that restricts load testing (Vercel, Netlify, Cloudflare) stops the run
     after the preflight unless `host_permission` says the user has permission.
@@ -536,6 +537,7 @@ async def run_loadtest(
         # --repeat pools several ramps per level, so run-to-run variance (cache
         # state, GC, noisy neighbours) widens the confidence band honestly.
         by_level: dict[int, list[StageResult]] = {}
+        stopped = False
         for _ in range(max(1, repeat)):
             for users in levels:
                 if progress_cb:
@@ -546,7 +548,12 @@ async def run_loadtest(
                 if on_stage:
                     on_stage(stage)
                 if stage.error_rate >= hard_stop_rate:
+                    # The stop protects a target that is already failing, so a
+                    # repeat must not start another ramp into it.
+                    stopped = True
                     break
+            if stopped:
+                break
 
     stages = [_merge_stages(by_level[u]) for u in sorted(by_level)]
     return stages, warning

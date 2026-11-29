@@ -391,6 +391,19 @@ def test_repeat_pools_samples_per_level():
     assert stages[0].samples == 3        # three ramps pooled into the one level
 
 
+def test_repeat_does_not_restart_the_ramp_after_a_hard_stop():
+    def failing(request):
+        return httpx.Response(500, text="boom")
+
+    stages, _ = asyncio.run(run_loadtest(
+        ["http://t/"], levels=[1, 2, 3], stage_seconds=0.02, warmup=False,
+        repeat=3, preflight=False, transport=httpx.MockTransport(failing)))
+    # 100% errors at the first level trip the hard stop, and no later ramp
+    # climbs back up to that level.
+    assert [s.users for s in stages] == [1]
+    assert stages[0].samples == 1
+
+
 def test_think_time_throttles_a_worker():
     fast, slow = [], []
     asyncio.run(run_loadtest(["http://t/"], levels=[1], stage_seconds=0.1, warmup=False,

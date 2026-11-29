@@ -133,7 +133,7 @@ prescale run https://staging.myapp.com --i-own-this --html report.html
 | `--timeout` | `10` | Per-request timeout (s) |
 | `--max-rps` | — | Cap aggregate requests/sec (a safety ceiling) |
 | `--no-warmup` | (warmup on) | Skip the brief warmup before measuring |
-| `--repeat N` | `1` | Run the whole ramp N times and pool results (tightens the band) |
+| `--repeat N` | `1` | Run the whole ramp N times and pool results (tightens the band). A hard error stop ends the run |
 | `--think-time S` | `0` | Seconds each virtual user pauses between requests |
 | `--fail-under N` | — | Exit non-zero if it survives fewer than N users (a CI gate) |
 | `--i-own-this` | off | Skip the confirmation prompt for non-local targets |
