@@ -107,7 +107,7 @@ Likely cause    Server returned 5xx under load — likely an unhandled overload
 </ParamField>
 
 <ParamField query="--repeat" type="integer" default="1">
-  Run the full ramp N times and pool the results. Multiple repeats tighten the confidence band on the verdict — useful when you want higher certainty before a launch.
+  Run the full ramp N times and pool the results. Multiple repeats tighten the confidence band on the verdict — useful when you want higher certainty before a launch. A stage where more than half of the responses fail stops the whole run, so a repeat ramp does not restart at a target that is already failing.
 </ParamField>
 
 <ParamField query="--think-time" type="float" default="0.0">
