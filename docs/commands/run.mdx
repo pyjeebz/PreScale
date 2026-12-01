@@ -154,6 +154,30 @@ Likely cause    Server returned 5xx under load — likely an unhandled overload
   Exit with a non-zero status code if the app survives fewer than N concurrent users. Use this as a CI gate — pair it with `--i-own-this` and `--json` to keep pipeline output clean.
 </ParamField>
 
+<ParamField query="--expect N" type="integer">
+  Users you expect at peak. The report says whether you'd hold them. It doesn't change the exit code; use `--fail-under` for a CI gate.
+</ParamField>
+
+<ParamField query="--journey NAME" type="string">
+  Replay only this journey (repeatable). Default: every journey in `prescale/journeys/`. Can't be combined with `--urls`, `--path`, `--from-sitemap` or `--method`.
+</ParamField>
+
+<ParamField query="--no-combined" type="boolean" default="false">
+  Skip ramping all journeys together (by weight) after each one alone.
+</ParamField>
+
+<ParamField query="--urls" type="boolean" default="false">
+  Test URLs, not journeys. When `prescale/journeys/` has journeys, `prescale run` replays each one at load and names the journey and step that break first; `--urls` tests URLs instead.
+</ParamField>
+
+<ParamField query="--allow-writes HOST" type="string">
+  Let journeys that change data (POST, PUT, PATCH, DELETE) run against this non-local host, e.g. a staging host. Repeatable. Without it, such journeys only run against local hosts.
+</ParamField>
+
+<ParamField query="--dir DIR" type="string" default="prescale/journeys">
+  Where the journey files are.
+</ParamField>
+
 ## Output formats
 
 `prescale run` supports three output modes:
