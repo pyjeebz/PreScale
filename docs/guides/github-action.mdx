@@ -156,6 +156,8 @@ never production.
 | `app` | — | Replica mode: the command that builds and starts your app in the job |
 | `app-timeout` | `600` | Seconds to wait for the app to answer (builds take a while) |
 | `working-directory` | `.` | Where to run `app` (monorepos) |
+| `stale` | `warn` | Journey runs: a journey that no longer replays is always listed on the PR; `fail` also fails the check |
+| `allow-writes` | — | Journey runs: hosts (one per line, or comma-separated) where journeys that change data may run; not needed with `app` |
 | `url` | `http://localhost:3000` with `app`, else the deploy URL | URL to test |
 | `paths` | — | Extra routes, one per line |
 | `headers` | — | `Name: value` per line, sent to your site only |
