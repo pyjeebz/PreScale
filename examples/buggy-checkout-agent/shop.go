@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"strings"
 )
 
 // Upstreams are the outside services the shop calls.
@@ -23,12 +25,26 @@ type Shop struct {
 
 // NewShop returns the shop's HTTP handler.
 func NewShop(up Upstreams) http.Handler {
-	s := &Shop{up: up, client: &http.Client{}}
+	s := &Shop{up: up, client: newClient()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	mux.HandleFunc("POST /checkout", s.checkout)
 	mux.HandleFunc("POST /agent", s.agent)
 	return mux
+}
+
+// newClient returns an ordinary HTTP client that can also find .localhost names, which
+// not every system's DNS knows about.
+func newClient() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	var d net.Dialer
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, port, err := net.SplitHostPort(addr); err == nil && strings.HasSuffix(host, ".localhost") {
+			addr = net.JoinHostPort("127.0.0.1", port)
+		}
+		return d.DialContext(ctx, network, addr)
+	}
+	return &http.Client{Transport: t}
 }
 
 // statusError is a response from an upstream that wasn't a 2xx.
