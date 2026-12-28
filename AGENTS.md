@@ -1,0 +1,79 @@
+# PreScale
+
+A single Go binary that finds what breaks when an app goes from 1 request to 1,000. It records one working request, replays many copies while controlling the app's outside calls, and gives back a seed that reproduces the failure.
+
+**The idea is boundary determinism.** PreScale controls what happens at the edges of an app (HTTP, LLM APIs, later Postgres). It doesn't control the app's own clock, threads or random numbers, and must never claim to.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `prescale record [--port N] [--flow name] -- <command>` | Runs the app, captures one working request and the calls it causes, masks secrets, and writes `.prescale/flows/<name>.json` |
+| `prescale amplify [--at 100x] [--faults <profile>] [--seed N] [--json]` | Replays copies on a schedule fixed by the seed. On a failure, writes `.prescale/<seed>.json` |
+| `prescale replay --seed N [--json]` | Reruns that schedule against the current code |
+| `prescale mcp` | Serves `prescale_list_flows`, `prescale_amplify`, `prescale_replay` and `prescale_inspect_seed` over stdio |
+
+## Exit codes
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| 0 | Pass. The seam was reached and every rule held | Safe to call it fixed |
+| 1 | Fail. A rule broke | Read `.prescale/<seed>.json` and fix the code |
+| 2 | Usage or settings error | Fix the command or `prescale.yaml` |
+| 3 | The app crashed or can't be reached | Check that the app starts |
+| 4 | Inconclusive. The fault or seam was never reached | **Not fixed.** Check whether the route changed or the app returned early, or record again |
+
+A fix can keep the app under a limit, so the limit never trips. That is a real pass if the seam was reached. Report it with `reason: "limit_not_reached"`, `seam_reached: true`, `limit_tripped: false` and `peak_in_flight`.
+
+## Two kinds of run
+
+- **`load-threshold`** (the default) injects nothing. Simulated services enforce real ceilings: one call more than `max_in_flight` gets a 429, and none before it does. The run sweeps up from 1 copy and reports the smallest number that fails.
+- **A named fault profile** (`--faults webhook-dup`) applies exact single faults, starting at 1 copy. Report the trigger as `fault(<type>)` and never blame concurrency.
+
+If something already breaks at 1, say 1.
+
+## Rules
+
+- **Never decide a fault by chance.** Derive it from the seed and the identity of the call, not from the order of random draws. Otherwise a fix that adds one call shifts every later fault.
+- **Never order releases by goroutine timing.** Use `(virtual_ts_ms, seq)`.
+- **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through.
+- **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it.
+- **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
+- **No telemetry.**
+- v0.1 tests HTTP servers only. Put an agent behind a route such as `POST /run`.
+
+**Not in v0.1:** a dashboard or `prescale view`, accounts, hosted storage, Docker, Redis, cost maths, standalone scripts, or trace imports.
+
+## Layout
+
+```text
+cmd/prescale/                  commands, flags and exit codes
+internal/config/               prescale.yaml
+internal/redact/               secret masking
+internal/store/                .prescale/ files and their schema
+examples/buggy-checkout-agent/ the example app with three planted bugs
+```
+
+Coming: `internal/scheduler`, `internal/seam/{http,llm,pg}`, `internal/detector`, `internal/mcp`, `docs/llms.txt`.
+
+## Build order
+
+Do these in order. Don't start one until the one before it passes.
+
+- [x] 1. Scaffold, redaction, store and settings
+- [x] 2. Example app
+- [ ] 3. Scheduler, HTTP seam and LLM seam
+- [ ] 4. `record`, `amplify` and `replay`, with the duplicate, retry and agent-loop detectors
+- [ ] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types
+- [ ] 6. MCP server, README and `docs/llms.txt`
+- [ ] 7. Postgres seam and GitHub Action
+
+## Check your work
+
+```bash
+gofmt -l .
+go vet ./...
+go test -race ./...
+```
+
+Targets: binary under 25 MB, startup under 50 ms, one replay of the example app under 3 seconds.
