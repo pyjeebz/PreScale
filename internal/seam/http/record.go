@@ -26,7 +26,11 @@ type Recorder struct {
 	healthcheck string
 	llmHosts    []string
 	linger      time.Duration
-	transport   http.RoundTripper
+	// hold is the least time an outside call takes while recording. Without it, a quick
+	// local service could answer the first of two parallel calls before the second one
+	// arrives, and they would look like one after the other.
+	hold      time.Duration
+	transport http.RoundTripper
 
 	mu      sync.Mutex
 	began   time.Time // when the recorded request arrived
@@ -61,7 +65,7 @@ func NewRecorder(app *url.URL, healthcheck string, llmHosts []string) *Recorder 
 	}
 	return &Recorder{
 		app: app, healthcheck: healthcheck, llmHosts: llmHosts,
-		linger: 300 * time.Millisecond, transport: t, changed: make(chan struct{}, 1),
+		linger: 300 * time.Millisecond, hold: 50 * time.Millisecond, transport: t, changed: make(chan struct{}, 1),
 	}
 }
 
@@ -146,7 +150,11 @@ func (r *Recorder) Outbound() http.Handler {
 			*list = append(*list, call)
 			r.open++
 		})
+		began := time.Now()
+		w = &heldWriter{ResponseWriter: w, until: began.Add(r.hold)}
 		r.forward(w, req, req.URL, true, func(ex store.Exchange) {
+			// Held or not, the call is only over for the app once it has its answer.
+			time.Sleep(time.Until(began.Add(r.hold)))
 			r.update(func() { (*list)[i].Exchange = ex; r.open-- })
 		})
 	})
@@ -208,6 +216,20 @@ func (r *Recorder) forward(w http.ResponseWriter, req *http.Request, target *url
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) { fail(err) },
 	}).ServeHTTP(w, req)
 }
+
+// heldWriter doesn't start the answer before a given time.
+type heldWriter struct {
+	http.ResponseWriter
+	until time.Time
+}
+
+func (h *heldWriter) WriteHeader(code int) {
+	time.Sleep(time.Until(h.until))
+	h.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets the server's Flush be found.
+func (h *heldWriter) Unwrap() http.ResponseWriter { return h.ResponseWriter }
 
 // tee keeps a copy of a body as it is read, and reports it once at the end.
 type tee struct {
