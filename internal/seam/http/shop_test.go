@@ -112,7 +112,7 @@ func newRig(t *testing.T, bin, services string, flow store.Flow) rig {
 func (r rig) run(t *testing.T, n int, opts scheduler.Options) scheduler.Report {
 	t.Helper()
 	s := scheduler.New(opts)
-	if err := r.player.Use(s); err != nil {
+	if err := r.player.Use(s, nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
