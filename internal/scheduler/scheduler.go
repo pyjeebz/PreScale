@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,10 +40,12 @@ const (
 	// a millisecond, which would hide every overlap, and a 30 second model call would
 	// make a replay slow without telling us more.
 	minLatencyMS = 100
+	minQueryMS   = 5 // the same for a database, which really is quick
 	maxLatencyMS = 1000
 
 	rejectMS      = 5      // a 429 or 500 comes back quickly
 	latencyMS     = 1000   // extra time for a "latency" fault that doesn't say
+	pauseMS       = 150    // the same for a "db_pause" fault
 	duplicateMS   = 50     // a repeated delivery arrives while the first is in progress
 	defaultHangMS = 10_000 // how long a "timeout" fault holds an answer back
 	minuteMS      = 60_000
@@ -103,6 +106,12 @@ type Call struct {
 	// Request is the logical request that made the call, when the seam can tell from
 	// the call itself. Zero lets the scheduler work it out.
 	Request int
+
+	// Conn is the database connection a statement uses, and Holds says whether that
+	// connection is still inside a transaction afterwards. Together they decide who has a
+	// place in the pool. Conn is empty for calls that aren't to a database.
+	Conn  string
+	Holds bool
 
 	// Key is the idempotency key sent with the call, if any.
 	Key string
@@ -173,6 +182,11 @@ type thread struct {
 type host struct {
 	inFlight int
 	admitted []int64 // when calls were let in, for the per-minute limit
+
+	// For a database: the connections that have a place in the pool, and the statements
+	// waiting for one, longest first.
+	pool  map[string]bool
+	queue []*call
 }
 
 type call struct {
@@ -186,6 +200,7 @@ type call struct {
 	counted  bool      // takes up room on the host
 	slow     bool      // the app may give up before the answer comes
 	due      time.Time // when a slow answer should arrive, in real time
+	since    int64     // when the request was first ready to make the call
 	overdue  bool      // the app gave up on an answer that should have been there
 	admitted bool
 	aborted  bool
@@ -197,6 +212,8 @@ type message struct {
 	aborted bool
 	done    *thread
 	status  string
+
+	host, conn string // a connection that closed
 }
 
 type kind int
@@ -477,6 +494,11 @@ func (s *Scheduler) situation(th *thread) string {
 }
 
 func (s *Scheduler) hasSlowCall(th *thread) bool {
+	for _, h := range s.hosts {
+		if slices.ContainsFunc(h.queue, func(c *call) bool { return c.th == th && !c.aborted }) {
+			return true
+		}
+	}
 	for _, ev := range s.queue {
 		if ev.th == th && ev.call != nil && ev.call.slow && !ev.call.aborted {
 			return true
@@ -511,6 +533,11 @@ func (s *Scheduler) resume(th *thread) {
 // handle notes something the app did and queues it at the virtual time it happened.
 func (s *Scheduler) handle(m message) {
 	switch {
+	case m.conn != "":
+		if h := s.hosts[m.host]; h != nil && h.pool[m.conn] {
+			s.leave(h, m.conn)
+		}
+
 	case m.done != nil:
 		th := s.replied(m.done)
 		e := &s.report.Events[th.event]
@@ -533,13 +560,19 @@ func (s *Scheduler) handle(m message) {
 		if !c.admitted {
 			return // admit will see that it was dropped
 		}
-		c.overdue = !c.slow || time.Now().After(c.due)
+		c.overdue = !c.slow || !c.due.IsZero() && time.Now().After(c.due)
 		heap.Push(&s.queue, &event{at: at, kind: kindFinish, th: c.th, call: c})
 
 	default:
 		c := m.call
 		th := s.owner(c)
 		at := s.when(th)
+		if s.heldUp(th) {
+			at = s.clock
+			c.since = th.sinceV
+		} else {
+			c.since = at
+		}
 		c.th = th
 		th.acted, th.running = true, th.running && s.hasSlowCall(th)
 		th.open++
@@ -565,6 +598,16 @@ func (s *Scheduler) replied(delivery *thread) *thread {
 		}
 	}
 	return cur
+}
+
+// heldUp reports whether th could only act now because another request was given
+// something, as when that one put a connection back in the app's own pool. It isn't
+// so after a bad answer, when th was more likely waiting to try again.
+func (s *Scheduler) heldUp(th *thread) bool {
+	if !th.running || th.failed != "" || th == s.current || s.current == nil {
+		return false
+	}
+	return time.Since(s.current.sinceR) < max(8*s.react, 5*time.Millisecond)
 }
 
 // when returns the virtual time of something th just did.
@@ -643,10 +686,9 @@ func (s *Scheduler) owner(c *call) *thread {
 
 // admit decides what happens to a call that has reached the outside service.
 func (s *Scheduler) admit(c *call) {
-	req := requestID(c.th.request)
 	c.admitted = true
 	c.event = s.record(store.Event{
-		LogicalRequestID: req, Seam: c.Seam, Direction: "outbound", Operation: c.Operation, PayloadHash: c.Payload,
+		LogicalRequestID: requestID(c.th.request), Seam: c.Seam, Direction: "outbound", Operation: c.Operation, PayloadHash: c.Payload,
 		IdempotencyKey: c.Key,
 	})
 	s.report.Details[c.event] = c.Detail
@@ -656,6 +698,64 @@ func (s *Scheduler) admit(c *call) {
 		s.hosts[c.Host] = h
 	}
 
+	if c.Conn != "" && !c.aborted && !h.enter(c, s.opts.Limits.DBPool) {
+		// leave serves it when there is room. Until then the app may run out of patience,
+		// so let real time pass.
+		c.slow = true
+		c.th.running, c.th.sinceV, c.th.sinceR = true, s.clock, c.arrived
+		return
+	}
+	s.serve(c, h)
+}
+
+// enter gives a statement's connection a place in the pool, or puts it in the queue.
+func (h *host) enter(c *call, size int) bool {
+	if h.pool[c.Conn] {
+		return true
+	}
+	if size > 0 && len(h.pool) >= size {
+		h.queue = append(h.queue, c)
+		return false
+	}
+	if h.pool == nil {
+		h.pool = map[string]bool{}
+	}
+	h.pool[c.Conn] = true
+	return true
+}
+
+// leave takes back a connection's place and serves whoever is next.
+func (s *Scheduler) leave(h *host, conn string) {
+	delete(h.pool, conn)
+	for len(h.queue) > 0 {
+		c := h.queue[0]
+		if !c.aborted {
+			if len(h.pool) >= s.opts.Limits.DBPool {
+				return
+			}
+			h.pool[c.Conn] = true
+			c.arrived = time.Now() // its answer is due counting from now
+			s.serve(c, h)
+		}
+		h.queue = h.queue[1:]
+	}
+}
+
+// Release takes back the place of a connection that closed in the middle of a
+// transaction.
+func (s *Scheduler) Release(hostName, conn string) {
+	select {
+	case s.in <- message{host: hostName, conn: conn}:
+	case <-s.over:
+	}
+}
+
+// serve works out the answer to a call that has got through to the service.
+func (s *Scheduler) serve(c *call, h *host) {
+	req := requestID(c.th.request)
+	if waited := s.clock - c.since; waited > 0 {
+		s.report.Events[c.event].WaitedMS = waited
+	}
 	recorded, ok := c.Resolve(c.th.request)
 	if !ok {
 		s.report.Unmatched++
@@ -670,7 +770,7 @@ func (s *Scheduler) admit(c *call) {
 		s.report.Events[c.event].InjectedFault = fault.Type
 	}
 	retryAfter := int64(s.opts.Limits.RetryAfterMS)
-	if fault == nil {
+	if fault == nil && c.Conn == "" {
 		if wait, full := s.full(h); full {
 			s.report.LimitTripped = true
 			s.report.PeakInFlight = max(s.report.PeakInFlight, h.inFlight+1)
@@ -684,10 +784,14 @@ func (s *Scheduler) admit(c *call) {
 	c.counted = true
 	s.report.PeakInFlight = max(s.report.PeakInFlight, h.inFlight)
 
-	base := min(max(recorded, minLatencyMS), maxLatencyMS)
+	least := int64(minLatencyMS)
+	if c.Conn != "" {
+		least = minQueryMS
+	}
+	base := min(max(recorded, least), maxLatencyMS)
 	base += int64(s.draw("latency", req, c.Operation, c.Payload, strconv.Itoa(c.th.sent[c.Payload])) % uint64(base/5+1))
 	extra := int64(0)
-	if l := s.opts.Limits; l.SlowAbove > 0 && h.inFlight > l.SlowAbove {
+	if l := s.opts.Limits; l.SlowAbove > 0 && h.inFlight > l.SlowAbove && c.Conn == "" {
 		extra = int64(h.inFlight-l.SlowAbove) * int64(l.SlowStepMS)
 	}
 
@@ -702,6 +806,8 @@ func (s *Scheduler) admit(c *call) {
 			answer, status, base, extra = Answer{Action: Disconnect}, "disconnect", rejectMS, 0
 		case "latency":
 			extra += int64(cmp.Or(fault.DelayMS, latencyMS))
+		case "db_pause":
+			extra += int64(cmp.Or(fault.DelayMS, pauseMS))
 		case "timeout":
 			extra += int64(cmp.Or(fault.DelayMS, defaultHangMS))
 		}
@@ -738,7 +844,7 @@ func (s *Scheduler) full(h *host) (waitMS int64, full bool) {
 func (s *Scheduler) fault(c *call) *config.Fault {
 	for i := range s.opts.Faults {
 		f := &s.opts.Faults[i]
-		if f.Type == "duplicate_webhook" || !strings.HasPrefix(c.Operation, f.Match) {
+		if f.Type == "duplicate_webhook" || f.Type == "db_pause" && c.Conn == "" || !strings.HasPrefix(c.Operation, f.Match) {
 			continue
 		}
 		key := strconv.Itoa(c.th.request) + "/" + strconv.Itoa(i)
@@ -762,12 +868,19 @@ func (s *Scheduler) finish(c *call) bool {
 		return false // the app gave up earlier
 	}
 	c.settled = true
+	h := s.hosts[c.Host]
 	if c.counted {
-		s.hosts[c.Host].inFlight--
+		h.inFlight--
+	}
+	if c.Conn != "" && (!c.Holds || c.answer.Action == Disconnect) {
+		defer s.leave(h, c.Conn)
 	}
 	e := &s.report.Events[c.event]
 	e.DurationMS, e.Status = s.clock-e.VirtualTSMS, c.status
 	if c.aborted {
+		if c.status == "" {
+			e.Status = "canceled" // still waiting for a place; the database never saw it
+		}
 		if c.status == "ok" {
 			// The service got the call and did the work. Only the answer was lost.
 			e.Status = "timeout"
