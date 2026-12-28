@@ -56,6 +56,9 @@ func New(extraNames ...string) *Redactor {
 	return r
 }
 
+// Sensitive reports whether values stored under name are masked.
+func (r *Redactor) Sensitive(name string) bool { return r.sensitive(name) }
+
 func (r *Redactor) sensitive(name string) bool {
 	n := normalize(name)
 	if r.extra[n] || sensitiveNames[n] {
@@ -128,6 +131,20 @@ var secretShapes = []*regexp.Regexp{
 	regexp.MustCompile(`\bxox[abeprs]-[A-Za-z0-9-]{10,}`),                              // Slack
 	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),                                         // AWS
 	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}`),                                     // Google
+}
+
+// serviceKeys are the shapes of keys for paid services. Unlike the others, an app
+// never needs their real value when nothing leaves the machine.
+var serviceKeys = regexp.MustCompile(`^(?:(?:sk|rk)[-_]|gh[pousr]_|github_pat_|xox[abeprs]-|AKIA|AIza)[A-Za-z0-9_-]{12,}$`)
+
+// Decoy returns a harmless stand-in for a paid service's key: the same start and
+// length, but zeros after that. ok is false when value isn't such a key.
+func Decoy(value string) (decoy string, ok bool) {
+	if !serviceKeys.MatchString(value) {
+		return value, false
+	}
+	const keep = 8 // enough for prefixes such as "sk_live_"
+	return value[:keep] + strings.Repeat("0", len(value)-keep), true
 }
 
 var (
