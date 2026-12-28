@@ -110,6 +110,9 @@ type Event struct {
 	Status           string `json:"status"`
 	// PayloadHash is taken after masking, so it can't be used to guess a secret.
 	PayloadHash string `json:"payload_hash"`
+	// WaitedMS is how long the request had to wait for its turn before it could make
+	// this call: for a database connection, or for something the app itself limits.
+	WaitedMS int64 `json:"waited_ms,omitempty"`
 	// IdempotencyKey is the key the app sent, if any. Repeats with one key are safe.
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
