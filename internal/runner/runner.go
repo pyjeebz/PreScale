@@ -75,9 +75,10 @@ func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) 
 		return Result{}, err
 	}
 	limits, most := r.Config.Limits, o.Most
+	limits.DBPool = r.Config.Seams.Postgres.MaxPoolSize
 	if profile != config.LoadThreshold {
 		// Injected faults are judged by themselves, so that load can't be the cause.
-		limits = config.Limits{RetryAfterMS: limits.RetryAfterMS}
+		limits = config.Limits{RetryAfterMS: limits.RetryAfterMS, DBPool: limits.DBPool}
 		if most == 0 {
 			most = 1
 		}
