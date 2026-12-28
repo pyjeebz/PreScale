@@ -17,19 +17,29 @@ import (
 // live is a call the app just made, reduced to what matching needs.
 type live struct {
 	method, host, path string
-	payload            string
+	payload            string // hash of the whole call
+	shape              string // the same, with numbers and IDs blanked out
 }
+
+// changing matches the parts of a call that may differ on every try: numbers, dates
+// and IDs.
+var changing = regexp.MustCompile(`[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|\b[0-9a-f]*[0-9][0-9a-f]{7,}\b|[0-9]+`)
 
 func describe(red *redact.Redactor, method string, u *url.URL, h http.Header, body []byte) live {
 	// Recorded calls had their secrets masked, so mask this one before comparing.
 	query, _ := red.Text(u.RawQuery)
 	masked, _ := red.Body(h.Get("Content-Type"), body)
-	sum := sha256.New()
-	for _, part := range []string{method, u.Host, u.EscapedPath(), query, string(masked)} {
-		sum.Write([]byte(part))
-		sum.Write([]byte{0})
+	content := query + "\x00" + string(masked)
+	return live{
+		method, u.Host, u.EscapedPath(),
+		hash(method, u.Host, u.EscapedPath(), content),
+		hash(method, u.Host, shape(u.EscapedPath()), changing.ReplaceAllString(content, "#")),
 	}
-	return live{method, u.Host, u.EscapedPath(), "sha256:" + hex.EncodeToString(sum.Sum(nil))}
+}
+
+func hash(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 type stub struct {
