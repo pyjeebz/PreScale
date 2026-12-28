@@ -2,14 +2,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
+
+	"github.com/pyjeebz/prescale/internal/runner"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -28,8 +33,8 @@ const usage = `PreScale finds what breaks when an app goes from one request to m
 
 Usage:
   prescale record [--port N] [--flow name] -- <command>   record one working request
-  prescale amplify [--at 100x] [--faults name] [--seed N] replay many copies and look for failures
-  prescale replay --seed N                                replay one saved failure
+  prescale amplify [--at 100x] [--faults name] [--seed N] find the smallest number of copies that breaks
+  prescale replay --seed N                                run a saved failure again, to check a fix
   prescale mcp                                            serve the same tools to coding agents
   prescale init                                           write a starter prescale.yaml
   prescale version                                        print the version
@@ -59,17 +64,23 @@ func usageErr(hint, format string, args ...any) error {
 
 // app carries what every command needs, so tests can run commands in-process.
 type app struct {
+	ctx            context.Context
 	dir            string // project folder
 	stdout, stderr io.Writer
 	json           bool
 }
 
 func main() {
-	a := &app{dir: ".", stdout: os.Stdout, stderr: os.Stderr}
-	os.Exit(a.run(os.Args[1:]))
+	// Ctrl-C has to stop the app under test too, so let commands finish cleanly.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	a := &app{ctx: ctx, dir: ".", stdout: os.Stdout, stderr: os.Stderr}
+	code := a.run(os.Args[1:])
+	stop()
+	os.Exit(code)
 }
 
-var commands = map[string]func(*app, []string) error{
+// commands return an exit code, or an error that says why there is no result.
+var commands = map[string]func(*app, []string) (int, error){
 	"record":  (*app).record,
 	"amplify": (*app).amplify,
 	"replay":  (*app).replay,
@@ -99,16 +110,31 @@ func (a *app) run(args []string) int {
 	if !ok {
 		return a.report(usageErr(`run "prescale help" to see the commands`, "unknown command %q", args[0]))
 	}
-	return a.report(cmd(a, args[1:]))
+	code, err := cmd(a, args[1:])
+	if err != nil {
+		return a.report(err)
+	}
+	return code
 }
 
-// report prints err, if any, and returns the exit code for it.
+// report prints err and returns the exit code for it.
 func (a *app) report(err error) int {
-	if err == nil || errors.Is(err, flag.ErrHelp) {
+	if errors.Is(err, flag.ErrHelp) {
 		return exitPass
 	}
 	ce := &cliError{code: exitEnv, msg: err.Error()}
-	errors.As(err, &ce)
+	var re *runner.Error
+	switch {
+	case errors.As(err, &re):
+		ce = &cliError{exitEnv, re.Msg, re.Hint}
+		if re.Kind == runner.Usage {
+			ce.code = exitUsage
+		}
+	case errors.Is(err, context.Canceled):
+		ce = &cliError{exitUsage, "stopped before there was a result", ""}
+	default:
+		errors.As(err, &ce)
+	}
 	if a.json {
 		a.printJSON(struct {
 			SchemaVersion string `json:"schema_version"`
