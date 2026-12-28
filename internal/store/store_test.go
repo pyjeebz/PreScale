@@ -141,7 +141,7 @@ func TestRunRoundTripAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireKeys(t, "run", doc, "schema_version", "prescale_version", "flow_name", "seed", "status", "config", "outcome", "duration_ms", "summary", "violations", "events")
-	requireKeys(t, "config", doc["config"], "multiplier", "breaking_concurrency", "fault_profile")
+	requireKeys(t, "config", doc["config"], "multiplier", "breaking_concurrency", "fault_profile", "limits", "faults", "identical_copies")
 	requireKeys(t, "outcome", doc["outcome"], "min_failing_concurrency", "trigger", "reason", "seam_reached", "limit_tripped", "peak_in_flight")
 	requireKeys(t, "summary", doc["summary"], "total_logical_requests", "total_seam_calls", "max_retry_factor", "duplicate_side_effects", "pool_starvation_events")
 	requireKeys(t, "violation", doc["violations"].([]any)[0], "id", "type", "severity", "seam", "operation", "logical_request_id", "event_ids", "message", "recovery_hint")
