@@ -85,6 +85,9 @@ type Limits struct {
 	RetryAfterMS int `yaml:"retry_after_ms" json:"retry_after_ms"`
 	SlowAbove    int `yaml:"slow_above" json:"slow_above"`
 	SlowStepMS   int `yaml:"slow_step_ms" json:"slow_step_ms"`
+	// DBPool is how many database transactions may be open at once; the next one waits.
+	// It comes from seams.postgres.max_pool_size.
+	DBPool int `yaml:"-" json:"db_pool"`
 }
 
 // Fault is one deterministic fault in a named profile. It fires on the given call
