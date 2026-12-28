@@ -35,7 +35,8 @@ If something already breaks at 1, say 1.
 ## Rules
 
 - **Never decide a fault by chance.** Derive it from the seed and the identity of the call, not from the order of random draws. Otherwise a fix that adds one call shifts every later fault.
-- **Never order releases by goroutine timing.** Use `(virtual_ts_ms, seq)`.
+- **Never order releases by goroutine timing.** Use `(virtual_ts_ms, seq)`. `seq` is given out when an event is processed. Ties are broken by a seeded rank, never by what arrived first.
+- **Never trust a run with `Disturbed` above 0.** The machine was too slow for the app's own timeout. Run it again, and call it inconclusive if that keeps happening.
 - **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through.
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it.
 - **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
@@ -51,10 +52,25 @@ cmd/prescale/                  commands, flags and exit codes
 internal/config/               prescale.yaml
 internal/redact/               secret masking
 internal/store/                .prescale/ files and their schema
+internal/scheduler/            decides when each call is answered, and how
+internal/seam/http/            the proxy: records calls, then answers them from the recording
+internal/seam/llm/             AI provider errors and tool calls
 examples/buggy-checkout-agent/ the example app with three planted bugs
 ```
 
-Coming: `internal/scheduler`, `internal/seam/{http,llm,pg}`, `internal/detector`, `internal/mcp`, `docs/llms.txt`.
+Coming: `internal/detector`, `internal/mcp`, `internal/seam/pg`, `docs/llms.txt`.
+
+## How the order stays the same
+
+Read the comment at the top of `internal/scheduler/scheduler.go` before changing it. In short: give the app one thing at a time and wait for its reaction, let the clock jump only when nothing in the app could be running on its own timer, and round the app's own delays down to 50 ms.
+
+## Known gaps
+
+- A Go app never uses a proxy for `localhost`, so its calls to other services on this machine are missed. Names ending in `.localhost` work.
+- On macOS, Go apps ignore `SSL_CERT_FILE`, so their HTTPS calls fail while recording.
+- Node needs 22.21 or later for its `fetch` to use the proxy.
+- WebSockets, HTTP/2-only services and gRPC aren't supported.
+- An app that waits a random time before a retry can still act in a different order.
 
 ## Build order
 
@@ -62,7 +78,7 @@ Do these in order. Don't start one until the one before it passes.
 
 - [x] 1. Scaffold, redaction, store and settings
 - [x] 2. Example app
-- [ ] 3. Scheduler, HTTP seam and LLM seam
+- [x] 3. Scheduler, HTTP seam and LLM seam
 - [ ] 4. `record`, `amplify` and `replay`, with the duplicate, retry and agent-loop detectors
 - [ ] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types
 - [ ] 6. MCP server, README and `docs/llms.txt`
