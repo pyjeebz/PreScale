@@ -1,0 +1,7 @@
+# Built binaries
+/prescale
+/buggy-checkout-agent
+/dist/
+
+# Local scratch data. Recorded flows and saved seeds can be committed.
+.prescale/runs/
