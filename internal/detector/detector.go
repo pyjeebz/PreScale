@@ -16,6 +16,7 @@ const (
 	DuplicateSideEffect = "duplicate_side_effect"
 	RetryAmplification  = "retry_amplification"
 	AgentLoopRunaway    = "agent_loop_runaway"
+	PoolStarvation      = "pool_starvation"
 )
 
 // Call is an outside call with what the detectors need to know about it.
@@ -26,6 +27,17 @@ type Call struct {
 	Shape string
 	// Tools are the tools a model asked for in its answer.
 	Tools []llm.ToolCall
+
+	// Conn is the database connection a statement used, and Holds says whether that
+	// connection was still inside a transaction afterwards.
+	Conn  string
+	Holds bool
+	// NoEffect is true for a statement that changed nothing in the end: it failed, matched
+	// no rows, or was rolled back.
+	NoEffect bool
+	// PauseMS is how long the app took by itself before a recorded call. A wait of that
+	// length in a run is normal.
+	PauseMS int64
 }
 
 // Input is one run and the recording it came from.
@@ -41,6 +53,7 @@ type Result struct {
 	Violations     []store.Violation
 	Duplicates     int     // side effects that happened again
 	MaxRetryFactor float64 // most tries for one recorded call
+	Starved        int     // times a request waited too long for a database connection
 }
 
 // group is the calls one request made that amount to the same call.
@@ -79,6 +92,7 @@ func Check(in Input) Result {
 	res.Violations = append(res.Violations, duplicates(in, groups, recorded, &res)...)
 	res.Violations = append(res.Violations, retries(in, groups, recorded, looping, &res)...)
 	res.Violations = append(res.Violations, loops...)
+	res.Violations = append(res.Violations, starvation(in, &res)...)
 	for i := range res.Violations {
 		res.Violations[i].ID = fmt.Sprintf("viol_%02d", i+1)
 		res.Violations[i].Severity = "error"
@@ -121,8 +135,12 @@ func (w *worst) list() []store.Violation {
 }
 
 // changesThings reports whether repeating a call could do something twice. PUT and
-// DELETE are meant to be safe to repeat, and a model call changes nothing.
+// DELETE are meant to be safe to repeat, and a model call changes nothing. In a
+// database only INSERT counts: most UPDATEs give the same result when repeated.
 func changesThings(seam, operation string) bool {
+	if seam == "pg" {
+		return strings.HasPrefix(operation, "INSERT ")
+	}
 	return seam != "llm" && (strings.HasPrefix(operation, "POST ") || strings.HasPrefix(operation, "PATCH "))
 }
 
@@ -141,7 +159,7 @@ func duplicates(in Input, groups []*group, recorded map[string]int, res *Result)
 		var events []string
 		keys, lost := map[string]bool{}, false
 		for _, c := range g.calls {
-			if c.Status != "ok" && c.Status != "timeout" || c.IdempotencyKey != "" && keys[c.IdempotencyKey] {
+			if c.NoEffect || c.Status != "ok" && c.Status != "timeout" || c.IdempotencyKey != "" && keys[c.IdempotencyKey] {
 				continue
 			}
 			keys[c.IdempotencyKey] = true
@@ -161,7 +179,10 @@ func duplicates(in Input, groups []*group, recorded map[string]int, res *Result)
 			why = " The same request was delivered twice."
 		}
 		hint := fmt.Sprintf("Send the same Idempotency-Key on every try of %s, made from something that identifies the order and not from the time or a random number.", g.operation)
-		if in.Deliveries > 1 {
+		if g.seam == "pg" {
+			table := strings.TrimPrefix(g.operation, "INSERT ")
+			hint = fmt.Sprintf("Give %s a unique key made from something that identifies the request, such as the cart or event ID, and insert with ON CONFLICT DO NOTHING.", table)
+		} else if in.Deliveries > 1 {
 			hint += " Also remember which requests were already handled, and skip repeats."
 		}
 		found.add(g.operation, extra, store.Violation{
@@ -204,6 +225,52 @@ func retries(in Input, groups []*group, recorded map[string]int, looping map[str
 		})
 	}
 	return found.list()
+}
+
+func starvation(in Input, res *Result) []store.Violation {
+	limit := int64(in.Rules.MaxPoolWaitMS)
+	if limit == 0 {
+		return nil
+	}
+	pause := map[string]int64{}
+	for _, c := range in.Recorded {
+		pause[route(c)] = max(pause[route(c)], c.PauseMS)
+	}
+	var starved Call
+	holding := map[string]bool{} // requests inside a transaction
+	during := map[string]int{}   // other calls made meanwhile
+	var culprit Call
+	for _, c := range in.Live {
+		if c.Conn == "" {
+			if holding[c.LogicalRequestID] {
+				if during[c.Operation]++; during[c.Operation] > during[culprit.Operation] || culprit.Operation == "" {
+					culprit = c
+				}
+			}
+			continue
+		}
+		holding[c.LogicalRequestID] = c.Holds
+		if c.WaitedMS-pause[route(c)] > limit {
+			res.Starved++
+			if c.WaitedMS > starved.WaitedMS {
+				starved = c
+			}
+		}
+	}
+	if res.Starved == 0 {
+		return nil
+	}
+	v := store.Violation{
+		Type: PoolStarvation, Seam: starved.Seam, Operation: starved.Operation, LogicalRequestID: starved.LogicalRequestID, EventIDs: []string{starved.ID},
+		Message:      fmt.Sprintf("One request waited %d ms for a database connection. The limit is %d ms.", starved.WaitedMS, limit),
+		RecoveryHint: "Keep transactions short, and make sure every connection goes back to the pool. If that isn't enough, make the pool larger.",
+	}
+	if culprit.Operation != "" {
+		v.EventIDs = append(v.EventIDs, culprit.ID)
+		v.Message += fmt.Sprintf(" Others were holding theirs during %s.", culprit.Operation)
+		v.RecoveryHint = fmt.Sprintf("Make the call %s before the transaction starts or after it ends, so that no database connection is held while waiting for the answer.", culprit.Operation)
+	}
+	return []store.Violation{v}
 }
 
 func agentLoops(in Input, recorded map[llm.ToolCall]int) ([]store.Violation, map[string]bool) {
