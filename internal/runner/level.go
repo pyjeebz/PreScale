@@ -361,6 +361,7 @@ func (r *Runner) report(flow store.Flow, l level, seed int64, most int, profile 
 		DurationMS: took.Milliseconds(),
 		Summary: store.Summary{
 			TotalLogicalRequests: l.copies, MaxRetryFactor: l.found.MaxRetryFactor, DuplicateSideEffects: l.found.Duplicates,
+			PoolStarvationEvents: l.found.Starved,
 		},
 		Violations: l.found.Violations, Events: l.report.Events,
 	}
