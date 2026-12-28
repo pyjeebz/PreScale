@@ -1,0 +1,330 @@
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pyjeebz/prescale/internal/config"
+	"github.com/pyjeebz/prescale/internal/store"
+)
+
+// shop is a pretend app. Like a real one, it only knows about its own request.
+type shop struct {
+	s *Scheduler
+	// retries is how many times to ask again after a 429, and wait how long to sleep
+	// first. The buggy version doesn't sleep.
+	retries int
+	wait    bool
+	// orderTimeout is when to give up on an order and send it again.
+	orderTimeout time.Duration
+}
+
+func (a shop) call(ctx context.Context, op string) Answer {
+	return a.s.Do(ctx, Call{
+		Seam: "http", Host: op, Operation: op, Payload: op, // each service has its own host
+		Resolve: func(int) (int64, bool) { return 0, !strings.Contains(op, "unknown") },
+	})
+}
+
+func (a shop) checkout(ctx context.Context, _ int) string {
+	ans := a.call(ctx, "POST /charges")
+	for range a.retries {
+		if ans.Action != Reject429 {
+			break
+		}
+		if a.wait {
+			time.Sleep(time.Duration(ans.RetryAfterMS) * time.Millisecond)
+		}
+		ans = a.call(ctx, "POST /charges")
+	}
+	if ans.Action != Respond {
+		return "503"
+	}
+	for range 2 {
+		attempt, cancel := context.WithCancel(ctx)
+		if a.orderTimeout > 0 {
+			attempt, cancel = context.WithTimeout(ctx, a.orderTimeout)
+		}
+		ans = a.call(attempt, "POST /orders")
+		err := attempt.Err()
+		cancel()
+		if err == nil {
+			break
+		}
+	}
+	if ans.Action != Respond {
+		return "502"
+	}
+	return "200"
+}
+
+func limits() config.Limits { return config.Limits{MaxInFlight: 10, RetryAfterMS: 200} }
+
+func run(t *testing.T, opts Options, a shop, n int) Report {
+	t.Helper()
+	s := New(opts)
+	a.s = s
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rep, err := s.Run(ctx, "POST /checkout", n, a.checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+// count returns how many events match, for the request that has the most.
+func most(rep Report, operation string, statuses ...string) int {
+	counts, top := map[string]int{}, 0
+	for _, e := range rep.Events {
+		for _, st := range statuses {
+			if e.Operation == operation && e.Status == st {
+				counts[e.LogicalRequestID]++
+				top = max(top, counts[e.LogicalRequestID])
+			}
+		}
+	}
+	return top
+}
+
+func inboundStatuses(rep Report) map[string]int {
+	got := map[string]int{}
+	for _, e := range rep.Events {
+		if e.Direction == "inbound" {
+			got[e.Status]++
+		}
+	}
+	return got
+}
+
+func TestLimitBreaksAtExactlyOneOver(t *testing.T) {
+	buggy := shop{retries: 11}
+	for seed := range int64(5) {
+		under := run(t, Options{Seed: seed, Limits: limits()}, buggy, 10)
+		if under.LimitTripped || under.PeakInFlight != 10 || !reflect.DeepEqual(inboundStatuses(under), map[string]int{"200": 10}) {
+			t.Fatalf("seed %d, 10 copies: tripped=%v peak=%d %v", seed, under.LimitTripped, under.PeakInFlight, inboundStatuses(under))
+		}
+		over := run(t, Options{Seed: seed, Limits: limits()}, buggy, 11)
+		if !over.LimitTripped || most(over, "POST /charges", "429") != 12 || inboundStatuses(over)["503"] != 1 {
+			t.Fatalf("seed %d, 11 copies: tripped=%v, most 429s for one request=%d, %v", seed, over.LimitTripped, most(over, "POST /charges", "429"), inboundStatuses(over))
+		}
+	}
+}
+
+func TestWaitingForRetryAfterFixesTheStorm(t *testing.T) {
+	rep := run(t, Options{Seed: 1, Limits: limits()}, shop{retries: 2, wait: true}, 15)
+	if !rep.LimitTripped || inboundStatuses(rep)["200"] != 15 {
+		t.Fatalf("tripped=%v %v", rep.LimitTripped, inboundStatuses(rep))
+	}
+	if got := most(rep, "POST /charges", "429", "ok"); got != 2 {
+		t.Errorf("one request made %d payment calls, want 2", got)
+	}
+	for _, e := range rep.Events {
+		if e.Operation == "POST /charges" && e.Status == "ok" && e.VirtualTSMS != 0 && e.VirtualTSMS != 205 {
+			t.Errorf("%s retried at %d ms, want 205: the 429 at 5 plus a 200 ms sleep", e.LogicalRequestID, e.VirtualTSMS)
+		}
+	}
+}
+
+func TestSameSeedSameEvents(t *testing.T) {
+	timeout := []config.Fault{{Type: "timeout", Match: "POST /orders", Call: 1}}
+	for _, tt := range []struct {
+		name string
+		opts Options
+		app  shop
+		n    int
+		runs int
+	}{
+		{"retry storm", Options{Seed: 4819, Limits: limits()}, shop{retries: 11}, 12, 100},
+		{"app sleeps before retrying", Options{Seed: 4819, Limits: limits()}, shop{retries: 2, wait: true}, 13, 10},
+		{"app gives up and retries", Options{Seed: 4819, Limits: limits(), Faults: timeout}, shop{orderTimeout: 250 * time.Millisecond}, 4, 10},
+		{"slow answers above capacity", Options{Seed: 4819, Limits: config.Limits{SlowAbove: 2, SlowStepMS: 10}}, shop{}, 5, 10},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			want := run(t, tt.opts, tt.app, tt.n)
+			var wg sync.WaitGroup
+			for w := range 4 {
+				wg.Go(func() {
+					for i := w + 1; i < tt.runs; i += 4 {
+						if got := run(t, tt.opts, tt.app, tt.n); !reflect.DeepEqual(got, want) {
+							t.Errorf("run %d differs:\n%s", i+1, diff(want.Events, got.Events))
+							return
+						}
+					}
+				})
+			}
+			wg.Wait()
+		})
+	}
+}
+
+func diff(a, b []store.Event) string {
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] && a[i].Direction == "outbound" { // inbound events only add these up
+			return fmt.Sprintf("event %d\nfirst %+v\n  now %+v", i+1, a[i], b[i])
+		}
+	}
+	return fmt.Sprintf("%d events, then %d", len(a), len(b))
+}
+
+func TestSeedsDiffer(t *testing.T) {
+	a := run(t, Options{Seed: 1, Limits: limits()}, shop{retries: 11}, 11)
+	b := run(t, Options{Seed: 2, Limits: limits()}, shop{retries: 11}, 11)
+	if reflect.DeepEqual(a.Events, b.Events) {
+		t.Error("two seeds gave the same schedule")
+	}
+}
+
+func TestTimeoutFaultRepeatsTheWork(t *testing.T) {
+	opts := Options{Seed: 3, Limits: limits(), Faults: []config.Fault{{Type: "timeout", Match: "POST /orders", Call: 1}}}
+	rep := run(t, opts, shop{orderTimeout: 250 * time.Millisecond}, 1)
+	if got := inboundStatuses(rep); got["200"] != 1 {
+		t.Errorf("inbound = %v", got)
+	}
+	if lost, ok := most(rep, "POST /orders", "timeout"), most(rep, "POST /orders", "ok"); lost != 1 || ok != 1 {
+		t.Errorf("orders done but unanswered = %d, answered = %d; want 1 and 1", lost, ok)
+	}
+	if rep.FaultsFired != 1 || rep.Disturbed != 0 {
+		t.Errorf("faults fired = %d, disturbed = %d; want 1 and 0", rep.FaultsFired, rep.Disturbed)
+	}
+}
+
+func TestOtherFaults(t *testing.T) {
+	for _, tt := range []struct {
+		fault   config.Fault
+		inbound string
+		event   string
+	}{
+		{config.Fault{Type: "status_500", Match: "POST /orders"}, "502", "500"},
+		{config.Fault{Type: "status_429", Match: "POST /charges"}, "503", "429"},
+		{config.Fault{Type: "disconnect", Match: "POST /orders", Call: 1}, "502", "disconnect"},
+		{config.Fault{Type: "latency", DelayMS: 60}, "200", "ok"},
+		{config.Fault{Type: "status_500", Match: "POST /orders", Call: 2}, "200", "ok"}, // never gets there
+	} {
+		rep := run(t, Options{Faults: []config.Fault{tt.fault}}, shop{}, 2)
+		if got := inboundStatuses(rep); got[tt.inbound] != 2 {
+			t.Errorf("%+v: inbound = %v, want two %s", tt.fault, got, tt.inbound)
+		}
+		if most(rep, "POST /charges", tt.event)+most(rep, "POST /orders", tt.event) == 0 {
+			t.Errorf("%+v: no event has status %q", tt.fault, tt.event)
+		}
+		if fired := rep.FaultsFired > 0; fired == (tt.fault.Call == 2) {
+			t.Errorf("%+v: faults fired = %d", tt.fault, rep.FaultsFired)
+		}
+	}
+}
+
+func TestDuplicateWebhookIsOneLogicalRequest(t *testing.T) {
+	rep := run(t, Options{Faults: []config.Fault{{Type: "duplicate_webhook"}}}, shop{}, 1)
+	if got := most(rep, "POST /checkout", "200"); got != 2 {
+		t.Errorf("req_1 was delivered %d times, want 2", got)
+	}
+	if got := most(rep, "POST /orders", "ok"); got != 2 {
+		t.Errorf("req_1 made %d orders, want 2", got)
+	}
+}
+
+func TestPerMinuteLimit(t *testing.T) {
+	rep := run(t, Options{Limits: config.Limits{RPM: 3, RetryAfterMS: 1}}, shop{}, 4)
+	var waits []int64
+	s := New(Options{Limits: config.Limits{RPM: 1, RetryAfterMS: 1}})
+	_, err := s.Run(context.Background(), "GET /", 1, func(ctx context.Context, _ int) string {
+		for range 2 {
+			waits = append(waits, shop{s: s}.call(ctx, "GET /x").RetryAfterMS)
+		}
+		return "200"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inboundStatuses(rep); got["503"] == 0 || !rep.LimitTripped {
+		t.Errorf("the 4th call in a minute got through: %v", got)
+	}
+	if waits[0] != 0 || waits[1] < 59_000 || waits[1] > 60_000 {
+		t.Errorf("Retry-After = %v, want about a minute for the second call", waits)
+	}
+}
+
+func TestParallelCallsBelongToTheirRequest(t *testing.T) {
+	s := New(Options{Seed: 9, Parallel: true})
+	rep, err := s.Run(context.Background(), "GET /page", 5, func(ctx context.Context, _ int) string {
+		var wg sync.WaitGroup
+		for _, op := range []string{"GET /a", "GET /b", "GET /c"} {
+			wg.Go(func() { shop{s: s}.call(ctx, op) })
+		}
+		wg.Wait()
+		return "200"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"GET /a", "GET /b", "GET /c"} {
+		if got := most(rep, op, "ok"); got != 1 {
+			t.Errorf("one request was given %d of %s, want 1", got, op)
+		}
+	}
+}
+
+func TestWorkAfterTheReplyIsCaught(t *testing.T) {
+	s := New(Options{})
+	var wg sync.WaitGroup
+	rep, err := s.Run(context.Background(), "POST /signup", 1, func(context.Context, int) string {
+		wg.Go(func() {
+			time.Sleep(10 * time.Millisecond)
+			shop{s: s}.call(context.Background(), "POST /email")
+		})
+		return "200"
+	})
+	wg.Wait()
+	if err != nil || most(rep, "POST /email", "ok") != 1 {
+		t.Errorf("events = %+v, %v", rep.Events, err)
+	}
+}
+
+func TestUnknownCallIsNotReachingTheSeam(t *testing.T) {
+	s := New(Options{})
+	var got Answer
+	rep, err := s.Run(context.Background(), "GET /", 1, func(ctx context.Context, _ int) string {
+		got = shop{s: s}.call(ctx, "GET /unknown")
+		return "500"
+	})
+	if err != nil || got.Action != Unmatched || rep.Unmatched != 1 || rep.SeamReached {
+		t.Errorf("answer = %+v, report = %+v, %v", got, rep, err)
+	}
+}
+
+func TestStuckAppIsReported(t *testing.T) {
+	s := New(Options{Stall: 100 * time.Millisecond})
+	_, err := s.Run(context.Background(), "GET /", 2, func(ctx context.Context, r int) string {
+		if r == 2 {
+			<-ctx.Done()
+		}
+		return "200"
+	})
+	if err == nil || !strings.Contains(err.Error(), "req_2") || strings.Contains(err.Error(), "req_1") {
+		t.Errorf("error = %v, want it to name req_2 only", err)
+	}
+}
+
+func TestCancelAndLateCalls(t *testing.T) {
+	s := New(Options{})
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := s.Run(ctx, "GET /", 1, func(ctx context.Context, _ int) string {
+		cancel()
+		<-ctx.Done()
+		return ""
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v", err)
+	}
+	if got := (shop{s: s}).call(context.Background(), "GET /late"); got.Action != Closed {
+		t.Errorf("a call after the run got %+v", got)
+	}
+}
