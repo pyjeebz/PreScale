@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -159,7 +160,7 @@ func TestRecordThenPlay(t *testing.T) {
 				t.Errorf("startup call got %d %s", resp.StatusCode, body)
 			}
 			s := scheduler.New(scheduler.Options{})
-			if err := player.Use(s); err != nil {
+			if err := player.Use(s, nil); err != nil {
 				t.Fatal(err)
 			}
 			var replay string
@@ -171,6 +172,65 @@ func TestRecordThenPlay(t *testing.T) {
 				t.Errorf("replayed answer:\n%swant:\n%s(unmatched %d, %v)", replay, reply, rep.Unmatched, err)
 			}
 		})
+	}
+}
+
+// One tunnel has to carry many calls. Between two of them the server interrupts a read,
+// which once closed the tunnel now and then.
+func TestTunnelCarriesManyCalls(t *testing.T) {
+	api := httptest.NewTLSServer(http.HandlerFunc(service))
+	defer api.Close()
+	dead, _ := url.Parse("http://127.0.0.1:1")
+	rec := NewRecorder(dead, "", nil)
+	rec.hold = 0
+	rec.transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	ca := newCA(t)
+	p := listen(t, ca, nil, rec.Outbound())
+	var wg sync.WaitGroup
+	for range 8 {
+		client := clientVia(t, p, ca)
+		wg.Go(func() {
+			for i := range 100 {
+				resp, err := client.Post(api.URL+"/v1/x", "application/json", strings.NewReader("{}"))
+				if err != nil {
+					t.Errorf("call %d: %v", i+1, err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestRecorderNoticesParallelCalls(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(service))
+	defer api.Close()
+	for _, parallel := range []bool{false, true} {
+		ca := newCA(t)
+		var client *http.Client
+		app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			var wg sync.WaitGroup
+			for range 2 {
+				wg.Go(func() { send(t, client, "GET", api.URL+"/x", "") })
+				if !parallel {
+					wg.Wait()
+				}
+			}
+			wg.Wait()
+		}))
+		defer app.Close()
+		appURL, _ := url.Parse(app.URL)
+		rec := NewRecorder(appURL, "", nil)
+		p := listen(t, ca, rec.Inbound(), rec.Outbound())
+		client = clientVia(t, p, ca)
+		send(t, http.DefaultClient, "GET", p.URL()+"/", "")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if got, err := rec.Wait(ctx); err != nil || len(got.Calls) != 2 || got.Parallel != parallel {
+			t.Errorf("parallel=%v: caught %d calls, parallel=%v, %v", parallel, len(got.Calls), got.Parallel, err)
+		}
 	}
 }
 
