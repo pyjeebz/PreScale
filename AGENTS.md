@@ -94,7 +94,7 @@ Do these in order. Don't start one until the one before it passes.
 - [x] 2. Example app
 - [x] 3. Scheduler, HTTP seam and LLM seam
 - [x] 4. `record`, `amplify` and `replay`, with the duplicate, retry and agent-loop detectors
-- [ ] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types
+- [x] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types (`TestSameSeedSameAnswer`)
 - [ ] 6. MCP server, README and `docs/llms.txt`
 - [ ] 7. Postgres seam and GitHub Action
 
