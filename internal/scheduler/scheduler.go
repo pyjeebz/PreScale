@@ -50,6 +50,13 @@ const (
 	// gridMS is the resolution for the app's own delays. Rounding down to it hides
 	// the few milliseconds by which a sleep overruns.
 	gridMS = 50
+
+	// slowMS is how much extra time makes an answer slow enough to run in real time, so
+	// that the app's own timeout can go off. Below it the difference means nothing,
+	// because the ordinary time is partly our invention (see minLatencyMS).
+	slowMS = 100
+	// marginMS is how long word of the app's timeout may take to get here.
+	marginMS = 10
 )
 
 // Options configures one run.
@@ -97,6 +104,11 @@ type Call struct {
 	// the call itself. Zero lets the scheduler work it out.
 	Request int
 
+	// Key is the idempotency key sent with the call, if any.
+	Key string
+	// Detail is handed back in Report.Details, next to the call's event.
+	Detail any
+
 	// Resolve finds the recorded answer once the request is known, and returns how
 	// long it originally took. It is called in event order, one call at a time.
 	Resolve func(request int) (recordedMS int64, ok bool)
@@ -105,13 +117,14 @@ type Call struct {
 // Report is what happened in a run.
 type Report struct {
 	Events       []store.Event
-	PeakInFlight int  // most simultaneous calls to one host
-	LimitTripped bool // a ceiling was exceeded
-	SeamReached  bool // the app made at least one call that had a recording
-	Unmatched    int  // calls with no recording
+	Details      []any // one for each event; nil for inbound ones
+	PeakInFlight int   // most simultaneous calls to one host
+	LimitTripped bool  // a ceiling was exceeded
+	SeamReached  bool  // the app made at least one call that had a recording
+	Unmatched    int   // calls with no recording
 	FaultsFired  int
-	// Disturbed counts ordinary answers the app gave up on. Its timeout is shorter
-	// than PreScale's own overhead, so results at this size can't be trusted.
+	// Disturbed counts answers the app gave up on because PreScale was late with them,
+	// and not because of the schedule. A run where this happened can't be trusted.
 	Disturbed int
 }
 
@@ -170,8 +183,10 @@ type call struct {
 	answer   Answer
 	status   string
 	event    int
-	counted  bool // takes up room on the host
-	slow     bool // the app may give up before the answer comes
+	counted  bool      // takes up room on the host
+	slow     bool      // the app may give up before the answer comes
+	due      time.Time // when a slow answer should arrive, in real time
+	overdue  bool      // the app gave up on an answer that should have been there
 	admitted bool
 	aborted  bool
 	settled  bool
@@ -354,6 +369,11 @@ func (s *Scheduler) readyAt(ev *event) time.Time {
 		// start, so let the whole step pass. Then wait half a step more: sleeps tend to
 		// be round numbers, and two things at the same instant can't be told apart.
 		ms := max((wait/gridMS+1)*gridMS, th.slack()) + gridMS/2
+		if th.open > 0 {
+			// It can only give up on its slow call. Holding everything back by more than
+			// this would make other answers late, and set off timeouts that are our fault.
+			ms = wait + marginMS
+		}
 		if ev.th == th && ev.kind == kindFinish {
 			ms = wait // its own slow answer comes exactly on time
 		}
@@ -513,6 +533,7 @@ func (s *Scheduler) handle(m message) {
 		if !c.admitted {
 			return // admit will see that it was dropped
 		}
+		c.overdue = !c.slow || time.Now().After(c.due)
 		heap.Push(&s.queue, &event{at: at, kind: kindFinish, th: c.th, call: c})
 
 	default:
@@ -552,7 +573,9 @@ func (s *Scheduler) when(th *thread) int64 {
 	// A thread that never acted was queued inside the app, not sleeping. It moves when
 	// something else finishes, which is now.
 	if th.running && th.acted {
-		if slept := time.Since(th.sinceR).Milliseconds(); slept >= th.slack() {
+		// The app's timer can start just before we look at the clock, so a 250 ms wait
+		// can seem to take 249.
+		if slept := time.Since(th.sinceR).Milliseconds() + marginMS; slept >= th.slack() {
 			at = max(at, th.sinceV+slept/gridMS*gridMS)
 		}
 	}
@@ -624,7 +647,9 @@ func (s *Scheduler) admit(c *call) {
 	c.admitted = true
 	c.event = s.record(store.Event{
 		LogicalRequestID: req, Seam: c.Seam, Direction: "outbound", Operation: c.Operation, PayloadHash: c.Payload,
+		IdempotencyKey: c.Key,
 	})
+	s.report.Details[c.event] = c.Detail
 	h := s.hosts[c.Host]
 	if h == nil {
 		h = &host{}
@@ -681,11 +706,15 @@ func (s *Scheduler) admit(c *call) {
 			extra += int64(cmp.Or(fault.DelayMS, defaultHangMS))
 		}
 	}
-	if extra > 0 && !c.aborted {
+	if extra >= slowMS && !c.aborted {
 		// The app may have a timeout, so let real time pass from when it made the call.
 		c.slow = true
+		// Timeouts are nearly always round numbers. Land halfway between two, so that it
+		// is never a close call whether the answer or the timeout comes first.
+		base, extra = (base+extra)/gridMS*gridMS+gridMS/2, 0
 		c.th.running, c.th.sinceV, c.th.sinceR = true, s.clock, c.arrived
 	}
+	c.due = c.arrived.Add(time.Duration(base+extra) * time.Millisecond)
 	s.answer(c, answer, status, base+extra)
 }
 
@@ -743,7 +772,7 @@ func (s *Scheduler) finish(c *call) bool {
 			// The service got the call and did the work. Only the answer was lost.
 			e.Status = "timeout"
 		}
-		if !c.slow {
+		if !c.slow || c.overdue {
 			s.report.Disturbed++
 		}
 		return false
@@ -762,6 +791,7 @@ func (s *Scheduler) record(e store.Event) int {
 	i := len(s.report.Events)
 	e.Seq, e.ID, e.VirtualTSMS = i+1, fmt.Sprintf("evt_%03d", i+1), s.clock
 	s.report.Events = append(s.report.Events, e)
+	s.report.Details = append(s.report.Details, nil)
 	return i
 }
 
