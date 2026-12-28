@@ -3,6 +3,7 @@ package httpseam
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -23,8 +24,16 @@ type Player struct {
 
 	mu      sync.Mutex
 	sched   *scheduler.Scheduler
+	copies  *Copies
 	stubs   *stubs
 	startup *stubs
+}
+
+// Detail is what the detectors need to know about a call. It ends up in
+// scheduler.Report.Details.
+type Detail struct {
+	Shape string // see describe
+	Tools []llm.ToolCall
 }
 
 // NewPlayer returns a Player for a recorded flow. red must be the one the flow was
@@ -35,19 +44,44 @@ func NewPlayer(flow store.Flow, red *redact.Redactor, llmHosts []string) (*Playe
 	if p.startup, err = newStubs(red, flow.Startup); err != nil {
 		return nil, err
 	}
-	return p, p.Use(nil)
+	return p, p.Use(nil, nil)
 }
 
-// Use gives later calls to s and forgets what earlier runs asked. With no scheduler,
-// calls are answered at once, which is right while the app is starting.
-func (p *Player) Use(s *scheduler.Scheduler) error {
+// Recorded describes the recorded calls the way live ones are described.
+func (p *Player) Recorded() ([]scheduler.Call, error) {
+	st, err := newStubs(p.red, p.flow.Calls)
+	if err != nil {
+		return nil, err
+	}
+	var out []scheduler.Call
+	for _, s := range st.all {
+		out = append(out, scheduler.Call{
+			Seam: s.call.Seam, Host: s.host, Operation: s.method + " " + s.path, Payload: s.payload,
+			Detail: &Detail{Shape: s.shape, Tools: p.tools(s.live, &s.call)},
+		})
+	}
+	return out, nil
+}
+
+func (p *Player) tools(l live, call *store.Call) []llm.ToolCall {
+	provider, ok := llm.Detect(l.host, l.path, p.llmHosts)
+	if !ok {
+		return nil
+	}
+	return llm.ToolCalls(provider, call.Response.Body)
+}
+
+// Use gives later calls to s and forgets what earlier runs asked. copies says how the
+// copies of the request differ. With no scheduler, calls are answered at once, which
+// is right while the app is starting.
+func (p *Player) Use(s *scheduler.Scheduler, copies *Copies) error {
 	st, err := newStubs(p.red, p.flow.Calls)
 	if err != nil {
 		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.sched, p.stubs = s, st
+	p.sched, p.stubs, p.copies = s, st, copies
 	return nil
 }
 
@@ -58,14 +92,21 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.mu.Lock()
-	sched, st := p.sched, p.stubs
+	sched, st, copies := p.sched, p.stubs, p.copies
 	p.mu.Unlock()
 
-	l := describe(p.red, r.Method, r.URL, r.Header, body)
+	// A copy's own IDs say whose call this is. Change them back before looking for the
+	// recorded answer.
+	key := r.Header.Get("Idempotency-Key")
+	owner := copies.owner(r.URL.String(), string(body), key)
+	original := *r.URL
+	original.Path, original.RawPath = copies.restore(r.URL.Path, owner), copies.restore(r.URL.RawPath, owner)
+	original.RawQuery = copies.restore(r.URL.RawQuery, owner)
+	l := describe(p.red, r.Method, &original, r.Header, []byte(copies.restore(string(body), owner)))
 	if sched == nil {
 		if call := p.startup.match("", l); call != nil {
 			p.startup.used("", l)
-			respond(w, call)
+			respond(w, call, nil, 0)
 			return
 		}
 		refuse(w, l)
@@ -77,23 +118,29 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isLLM {
 		seam = "llm"
 	}
+	if traced := requestFromTrace(r.Header); traced > 0 {
+		owner = traced
+	}
 	var call *store.Call
+	var number int
 	var request string
+	detail := &Detail{Shape: l.shape}
 	answer := sched.Do(r.Context(), scheduler.Call{
 		Seam: seam, Host: l.host, Operation: l.method + " " + l.path, Payload: l.payload,
-		Request: requestFromTrace(r.Header),
+		Key: key, Request: owner, Detail: detail,
 		Resolve: func(req int) (int64, bool) {
-			request = strconv.Itoa(req)
+			number, request = req, strconv.Itoa(req)
 			if call = st.match(request, l); call == nil {
 				return 0, false
 			}
+			detail.Tools = p.tools(l, call)
 			return call.DurationMS, true
 		},
 	})
 	switch answer.Action {
 	case scheduler.Respond:
 		st.used(request, l)
-		respond(w, call)
+		respond(w, call, copies, number)
 	case scheduler.Reject429:
 		seconds := (answer.RetryAfterMS + 999) / 1000 // the header takes whole seconds
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
@@ -109,16 +156,17 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func respond(w http.ResponseWriter, call *store.Call) {
+func respond(w http.ResponseWriter, call *store.Call, copies *Copies, request int) {
 	for name, values := range call.Response.Header {
 		for _, v := range values {
 			if v != redact.Mask {
-				w.Header().Add(name, v)
+				w.Header().Add(name, copies.Personalize(v, request))
 			}
 		}
 	}
 	w.WriteHeader(call.Response.Status)
-	_, _ = w.Write(call.Response.Body) // the app may have stopped listening
+	// An error here means the app stopped listening, which is its business.
+	_, _ = io.WriteString(w, copies.Personalize(string(call.Response.Body), request))
 }
 
 func fail(w http.ResponseWriter, code int, msg string, p llm.Provider, isLLM bool, body func(llm.Provider) []byte) {
