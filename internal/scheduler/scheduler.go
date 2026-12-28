@@ -1,0 +1,798 @@
+// Package scheduler decides, repeatably, when each outside call an app makes is
+// answered and what the answer is.
+//
+// The app is a real process, so its goroutines and sockets run in any order they
+// like. The scheduler gets a repeatable order out of that with three ideas:
+//
+//   - One at a time. It gives the app one thing (a new request, or one answer) and
+//     waits for the app to react before giving it the next. So it also knows which
+//     request caused which call, without any change to the app.
+//   - Virtual time. Events happen in (virtual time, fixed tie-break) order, whatever
+//     order they physically arrived in. When every request is waiting on an ordinary
+//     answer, the clock jumps ahead.
+//   - Real time for the app's own timers. When the app may act by itself, because it
+//     is sleeping before a retry or waiting on a slow answer it could give up on,
+//     virtual time moves no faster than real time. Otherwise a 1 second sleep would
+//     seem to take no time, or a timeout would never fire.
+//
+// It can't control time, threads or random numbers inside the app. An app that
+// sleeps for a random time can still act in a different order.
+package scheduler
+
+import (
+	"cmp"
+	"container/heap"
+	"context"
+	"fmt"
+	"hash/fnv"
+	"math/rand/v2"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pyjeebz/prescale/internal/config"
+	"github.com/pyjeebz/prescale/internal/store"
+)
+
+const (
+	// Recorded times are kept within these bounds. A local stand-in answers in under
+	// a millisecond, which would hide every overlap, and a 30 second model call would
+	// make a replay slow without telling us more.
+	minLatencyMS = 100
+	maxLatencyMS = 1000
+
+	rejectMS      = 5      // a 429 or 500 comes back quickly
+	latencyMS     = 1000   // extra time for a "latency" fault that doesn't say
+	duplicateMS   = 50     // a repeated delivery arrives while the first is in progress
+	defaultHangMS = 10_000 // how long a "timeout" fault holds an answer back
+	minuteMS      = 60_000
+
+	// gridMS is the resolution for the app's own delays. Rounding down to it hides
+	// the few milliseconds by which a sleep overruns.
+	gridMS = 50
+)
+
+// Options configures one run.
+type Options struct {
+	Seed   int64
+	Limits config.Limits
+	Faults []config.Fault
+
+	// Parallel says the app was seen making a call while another was in progress.
+	// Without it, a request with an open call can't be the one making a new call.
+	Parallel bool
+	// Quiet is how long to wait for more after a parallel call or a reply.
+	Quiet time.Duration
+	// Stall is how long the app may do nothing at all before the run fails.
+	Stall time.Duration
+}
+
+// Action is what the seam should do with a call.
+type Action int
+
+// The possible actions.
+const (
+	Respond    Action = iota // send the recorded answer
+	Reject429                // send "too many requests" with RetryAfterMS
+	Fail500                  // send a server error
+	Disconnect               // drop the connection
+	Unmatched                // nothing was recorded for this call
+	Closed                   // the run is over
+)
+
+// Answer tells the seam what to do with a call.
+type Answer struct {
+	Action       Action
+	RetryAfterMS int64
+}
+
+// Call is one outside call, as a seam saw it.
+type Call struct {
+	Seam      string
+	Host      string // limits apply per host
+	Operation string // such as "POST /v1/orders"
+	Payload   string // hash of the request; the same hash means the same call again
+
+	// Request is the logical request that made the call, when the seam can tell from
+	// the call itself. Zero lets the scheduler work it out.
+	Request int
+
+	// Resolve finds the recorded answer once the request is known, and returns how
+	// long it originally took. It is called in event order, one call at a time.
+	Resolve func(request int) (recordedMS int64, ok bool)
+}
+
+// Report is what happened in a run.
+type Report struct {
+	Events       []store.Event
+	PeakInFlight int  // most simultaneous calls to one host
+	LimitTripped bool // a ceiling was exceeded
+	SeamReached  bool // the app made at least one call that had a recording
+	Unmatched    int  // calls with no recording
+	FaultsFired  int
+	// Disturbed counts ordinary answers the app gave up on. Its timeout is shorter
+	// than PreScale's own overhead, so results at this size can't be trusted.
+	Disturbed int
+}
+
+// Scheduler runs one schedule. Use a new one for each run.
+type Scheduler struct {
+	opts    Options
+	in      chan message
+	over    chan struct{}
+	queue   eventQueue
+	clock   int64
+	threads []*thread
+	current *thread         // the thread that was last given something
+	waiting bool            // settle is waiting for current to react
+	react   time.Duration   // the longest the app has taken to react so far
+	hasty   bool            // the app retries at once after a 429
+	quiet   map[string]bool // situations in which the app went quiet
+	live    int
+	hosts   map[string]*host
+	matched map[string]int // calls so far, by request and fault
+	report  Report
+}
+
+// thread is one delivery of one request, from the app receiving it to its reply.
+type thread struct {
+	id      int
+	request int
+	rank    uint64  // seeded, so each seed breaks ties its own way
+	taken   *thread // whose reply this delivery's reply is; see replied
+	started bool
+	acted   bool // has made a call or replied at least once
+	done    bool
+	open    int            // calls waiting for an answer
+	sent    map[string]int // payloads sent so far
+	failed  string         // payload of its last call, if that didn't get an answer
+
+	// While running, the app may act by itself. It has been free to since sinceV in
+	// virtual time, which was sinceR in real time.
+	running bool
+	sinceV  int64
+	sinceR  time.Time
+	refused bool // was just told "too many requests"
+
+	event int // index of its inbound event
+}
+
+type host struct {
+	inFlight int
+	admitted []int64 // when calls were let in, for the per-minute limit
+}
+
+type call struct {
+	Call
+	th       *thread
+	arrived  time.Time
+	reply    chan Answer
+	answer   Answer
+	status   string
+	event    int
+	counted  bool // takes up room on the host
+	slow     bool // the app may give up before the answer comes
+	admitted bool
+	aborted  bool
+	settled  bool
+}
+
+type message struct {
+	call    *call
+	aborted bool
+	done    *thread
+	status  string
+}
+
+type kind int
+
+// At the same moment, finished calls free their room before new calls arrive.
+const (
+	kindFinish kind = iota
+	kindStart
+	kindArrive
+)
+
+type event struct {
+	at   int64
+	kind kind
+	th   *thread
+	call *call
+}
+
+// New returns a Scheduler for one run.
+func New(opts Options) *Scheduler {
+	if opts.Quiet == 0 {
+		opts.Quiet = time.Millisecond
+	}
+	if opts.Stall == 0 {
+		opts.Stall = 30 * time.Second
+	}
+	return &Scheduler{
+		opts: opts, in: make(chan message, 256), over: make(chan struct{}),
+		hosts: map[string]*host{}, matched: map[string]int{}, quiet: map[string]bool{},
+	}
+}
+
+// draw returns a number fixed by the seed and the names given. Each decision has its
+// own, so a fix that adds or removes one call doesn't change the others.
+func (s *Scheduler) draw(names ...string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(strings.Join(names, "\x00")))
+	return rand.NewPCG(uint64(s.opts.Seed), h.Sum64()).Uint64()
+}
+
+// Do hands a call to the scheduler and waits for the answer. Seams call it from as
+// many goroutines as the app has calls. ctx ends when the app gives up on the call.
+func (s *Scheduler) Do(ctx context.Context, c Call) Answer {
+	cl := &call{Call: c, arrived: time.Now(), reply: make(chan Answer, 1)}
+	select {
+	case s.in <- message{call: cl}:
+	case <-s.over:
+		return Answer{Action: Closed}
+	}
+	select {
+	case a := <-cl.reply:
+		return a
+	case <-s.over:
+	case <-ctx.Done():
+		select {
+		case s.in <- message{call: cl, aborted: true}:
+		case <-s.over:
+		}
+	}
+	return Answer{Action: Closed}
+}
+
+// Run sends n copies of a request at once and returns when all of them are answered.
+// send delivers one copy to the app and returns its reply status. It is called once
+// for each delivery, in its own goroutine.
+func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(ctx context.Context, request int) string) (Report, error) {
+	defer close(s.over)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	deliveries := 1
+	for _, f := range s.opts.Faults {
+		if f.Type == "duplicate_webhook" {
+			deliveries = 2
+		}
+	}
+	for d := range deliveries {
+		for r := 1; r <= n; r++ {
+			th := &thread{id: len(s.threads) + 1, request: r, sent: map[string]int{}}
+			th.rank = s.draw("rank", strconv.Itoa(th.id))
+			th.taken = th
+			s.threads = append(s.threads, th)
+			heap.Push(&s.queue, &event{at: int64(d) * duplicateMS, kind: kindStart, th: th})
+			s.report.FaultsFired += d
+		}
+	}
+	s.live = len(s.threads)
+
+	for {
+		if err := s.next(ctx); err != nil {
+			return s.report, err
+		}
+		if s.queue.Len() == 0 {
+			return s.report, nil
+		}
+		ev := heap.Pop(&s.queue).(*event)
+		s.clock = max(s.clock, ev.at)
+		gave := false // whether the app was given something to react to
+		switch ev.kind {
+		case kindStart:
+			s.start(ctx, ev.th, operation, send)
+			gave = true
+		case kindArrive:
+			s.admit(ev.call)
+		case kindFinish:
+			gave = s.finish(ev.call)
+		}
+		if gave {
+			if err := s.settle(ctx); err != nil {
+				return s.report, err
+			}
+		}
+	}
+}
+
+// next waits until the first event in the queue may happen: until no running thread
+// could still do something at an earlier virtual time. It returns with an empty
+// queue when the run is over.
+func (s *Scheduler) next(ctx context.Context) error {
+	stalled := time.Now().Add(s.opts.Stall)
+	linger := time.Now().Add(gridMS * time.Millisecond)
+	for {
+		// Take in everything that has already arrived before judging what is first.
+		for len(s.in) > 0 {
+			s.handle(<-s.in)
+		}
+		until := stalled
+		if s.queue.Len() > 0 {
+			until = s.readyAt(s.queue[0])
+			if !until.After(time.Now()) {
+				return nil
+			}
+		} else if s.live == 0 {
+			until = linger // the app may carry on working after its last reply
+		}
+		got, err := s.receive(ctx, until)
+		if err != nil {
+			return err
+		}
+		if got {
+			stalled = time.Now().Add(s.opts.Stall)
+		} else if s.queue.Len() == 0 {
+			if s.live == 0 {
+				return nil
+			}
+			return s.stallError()
+		}
+	}
+}
+
+func (s *Scheduler) stallError() error {
+	var waiting []string
+	for _, th := range s.threads {
+		if !th.done {
+			waiting = append(waiting, requestID(th.request))
+		}
+	}
+	return fmt.Errorf("the app did nothing for %v while handling %s", s.opts.Stall, strings.Join(waiting, ", "))
+}
+
+func (s *Scheduler) readyAt(ev *event) time.Time {
+	var ready time.Time
+	for _, th := range s.threads {
+		// At the same moment only calls compete with each other, for room on a host.
+		wait := ev.at - th.sinceV
+		if !th.running || wait < 0 || wait == 0 && ev.kind != kindArrive {
+			continue
+		}
+		// Something the app does during this grid step counts as happening at its
+		// start, so let the whole step pass. Then wait half a step more: sleeps tend to
+		// be round numbers, and two things at the same instant can't be told apart.
+		ms := max((wait/gridMS+1)*gridMS, th.slack()) + gridMS/2
+		if ev.th == th && ev.kind == kindFinish {
+			ms = wait // its own slow answer comes exactly on time
+		}
+		if t := th.sinceR.Add(time.Duration(ms) * time.Millisecond); t.After(ready) {
+			ready = t
+		}
+	}
+	return ready
+}
+
+// receive takes one message from the app's side, or returns false at the deadline.
+func (s *Scheduler) receive(ctx context.Context, deadline time.Time) (bool, error) {
+	select { // a message that is already here beats the deadline
+	case m := <-s.in:
+		s.handle(m)
+		return true, nil
+	default:
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case m := <-s.in:
+		s.handle(m)
+		return true, nil
+	case <-timer.C:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+// settle waits for the app to react to what it was just given: to make a call or to
+// reply. If it does neither in good time, it is off doing something of its own and
+// stays running.
+func (s *Scheduler) settle(ctx context.Context) error {
+	s.waiting = true
+	defer func() { s.waiting = false }()
+	th, began := s.current, time.Now()
+	// Once the app has gone quiet in a situation, expect it to again and wait less: the
+	// longer this takes, the likelier it is that another request wakes up meanwhile.
+	patience := time.Duration(th.slack()) * time.Millisecond
+	situation := s.situation(th)
+	if s.quiet[situation] {
+		patience = min(patience, max(8*s.react, 5*time.Millisecond))
+	}
+	if th.open > 0 {
+		patience = 5 * s.opts.Quiet // probably just waiting for its other calls
+	}
+	deadline := began.Add(patience)
+	reacted := false
+	refused := th.refused
+	for {
+		open, done := th.open, th.done
+		got, err := s.receive(ctx, deadline)
+		if err != nil {
+			return err
+		}
+		if !got {
+			if th.open > 0 {
+				th.running = th.running && s.hasSlowCall(th)
+			} else if !reacted {
+				s.quiet[situation] = true
+			}
+			return nil
+		}
+		if th.open > open || th.done != done {
+			now := time.Now()
+			s.hasty = s.hasty || refused && th.open > open
+			if !reacted {
+				s.react = max(s.react, now.Sub(began))
+			}
+			reacted = true
+			if !th.done && !s.opts.Parallel {
+				return nil
+			}
+			deadline = now.Add(s.opts.Quiet)
+		}
+	}
+}
+
+// slack is how long, in real milliseconds, the app may take to react and still count
+// as reacting at once. A starved machine makes a quick app slow. There is no extra
+// room after a bad answer, when a short wait may be a deliberate pause, or while a
+// call is open, when only the app's own timeout can make it act.
+func (th *thread) slack() int64 {
+	if th.failed != "" || th.open > 0 {
+		return gridMS
+	}
+	return 2 * gridMS
+}
+
+// situation sorts what a thread was just given into kinds that apps react to alike.
+func (s *Scheduler) situation(th *thread) string {
+	switch {
+	case !th.acted:
+		return "new request" // a busy app may queue it
+	case th.failed != "":
+		return "bad answer" // it may sleep before a retry
+	}
+	return "good answer"
+}
+
+func (s *Scheduler) hasSlowCall(th *thread) bool {
+	for _, ev := range s.queue {
+		if ev.th == th && ev.call != nil && ev.call.slow && !ev.call.aborted {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Scheduler) start(ctx context.Context, th *thread, operation string, send func(context.Context, int) string) {
+	th.started = true
+	th.event = s.record(store.Event{
+		LogicalRequestID: requestID(th.request), Seam: "http", Direction: "inbound", Operation: operation,
+	})
+	if th.id > th.request {
+		s.report.Events[th.event].InjectedFault = "duplicate_webhook"
+	}
+	s.resume(th)
+	go func() {
+		status := send(ctx, th.request)
+		select {
+		case s.in <- message{done: th, status: status}:
+		case <-s.over:
+		}
+	}()
+}
+
+func (s *Scheduler) resume(th *thread) {
+	s.current = th
+	th.running, th.sinceV, th.sinceR = !th.done, s.clock, time.Now()
+}
+
+// handle notes something the app did and queues it at the virtual time it happened.
+func (s *Scheduler) handle(m message) {
+	switch {
+	case m.done != nil:
+		th := s.replied(m.done)
+		e := &s.report.Events[th.event]
+		e.Status, e.DurationMS = m.status, s.when(th)-e.VirtualTSMS
+		th.done, th.acted, th.running = true, true, false
+		s.live--
+
+	case m.aborted:
+		c := m.call
+		if c.settled || c.aborted {
+			return
+		}
+		c.aborted = true
+		c.th.open--
+		c.th.failed = c.Payload
+		at := s.when(c.th)
+		if !c.th.running && !c.th.done {
+			c.th.running, c.th.sinceV, c.th.sinceR = true, at, time.Now()
+		}
+		if !c.admitted {
+			return // admit will see that it was dropped
+		}
+		heap.Push(&s.queue, &event{at: at, kind: kindFinish, th: c.th, call: c})
+
+	default:
+		c := m.call
+		th := s.owner(c)
+		at := s.when(th)
+		c.th = th
+		th.acted, th.running = true, th.running && s.hasSlowCall(th)
+		th.open++
+		th.sent[c.Payload]++
+		th.failed = ""
+		heap.Push(&s.queue, &event{at: at, kind: kindArrive, th: th, call: c})
+	}
+}
+
+// replied returns the thread that a delivery's reply belongs to. Copies can be
+// identical, so two that woke up together may have been taken for each other. A reply
+// says for certain which delivery it was. If that one still has a call open, the two
+// were swapped, so swap their names for good. It makes no difference which is which.
+func (s *Scheduler) replied(delivery *thread) *thread {
+	th, cur := delivery.taken, s.current
+	if s.opts.Parallel || th.open == 0 || !s.waiting || cur.open > 0 || cur.done {
+		return th
+	}
+	for _, other := range s.threads {
+		if other.taken == cur {
+			other.taken, delivery.taken = th, cur
+			break
+		}
+	}
+	return cur
+}
+
+// when returns the virtual time of something th just did.
+func (s *Scheduler) when(th *thread) int64 {
+	at := s.clock
+	// A thread that never acted was queued inside the app, not sleeping. It moves when
+	// something else finishes, which is now.
+	if th.running && th.acted {
+		if slept := time.Since(th.sinceR).Milliseconds(); slept >= th.slack() {
+			at = max(at, th.sinceV+slept/gridMS*gridMS)
+		}
+	}
+	return at
+}
+
+// owner works out which thread made a call.
+func (s *Scheduler) owner(c *call) *thread {
+	cur := s.current
+	if c.Request > 0 {
+		if cur != nil && cur.request == c.Request && !cur.done {
+			return cur
+		}
+		var last *thread
+		for _, th := range s.threads {
+			if th.request == c.Request && th.started {
+				if last = th; th.running {
+					return th
+				}
+			}
+		}
+		if last != nil {
+			return last
+		}
+	}
+	// Something may have woken up by itself. A repeat of a call that just failed
+	// belongs to a request it failed for. After that, sleepers wake in the order they
+	// fell asleep.
+	retries := func(th *thread) bool { return th.failed != "" && th.failed == c.Payload }
+	var best *thread
+	for _, th := range s.threads {
+		if !th.running || th.done || th == cur || th.open > 0 && !s.opts.Parallel {
+			continue
+		}
+		if best == nil || (retries(th) && !retries(best)) ||
+			(retries(th) == retries(best) && th.sinceR.Before(best.sinceR)) {
+			best = th
+		}
+	}
+	if !s.waiting {
+		if cur != nil && cur.running && (best == nil || (retries(cur) && !retries(best))) {
+			return cur
+		}
+		return cmp.Or(best, cur) // cur: work the app carries on with after replying
+	}
+	// The app was just given something, so this is most likely its reaction.
+	switch {
+	case best == nil:
+		return cur
+	case cur.done, cur.open > 0 && !s.opts.Parallel:
+		return best
+	case !retries(best):
+		return cur
+	case retries(cur):
+		// Both could be retrying. An app that sleeps after a 429 hasn't got to cur yet.
+		if cur.running && !s.hasty {
+			return best
+		}
+		return cur
+	case !cur.acted:
+		return cur // a new request, making its first call
+	}
+	return best
+}
+
+// admit decides what happens to a call that has reached the outside service.
+func (s *Scheduler) admit(c *call) {
+	req := requestID(c.th.request)
+	c.admitted = true
+	c.event = s.record(store.Event{
+		LogicalRequestID: req, Seam: c.Seam, Direction: "outbound", Operation: c.Operation, PayloadHash: c.Payload,
+	})
+	h := s.hosts[c.Host]
+	if h == nil {
+		h = &host{}
+		s.hosts[c.Host] = h
+	}
+
+	recorded, ok := c.Resolve(c.th.request)
+	if !ok {
+		s.report.Unmatched++
+		s.answer(c, Answer{Action: Unmatched}, "unmatched", rejectMS)
+		return
+	}
+	s.report.SeamReached = true
+
+	fault := s.fault(c)
+	if fault != nil {
+		s.report.FaultsFired++
+		s.report.Events[c.event].InjectedFault = fault.Type
+	}
+	retryAfter := int64(s.opts.Limits.RetryAfterMS)
+	if fault == nil {
+		if wait, full := s.full(h); full {
+			s.report.LimitTripped = true
+			s.report.PeakInFlight = max(s.report.PeakInFlight, h.inFlight+1)
+			s.answer(c, Answer{Reject429, max(retryAfter, wait)}, "429", rejectMS)
+			return
+		}
+	}
+
+	h.inFlight++
+	h.admitted = append(h.admitted, s.clock)
+	c.counted = true
+	s.report.PeakInFlight = max(s.report.PeakInFlight, h.inFlight)
+
+	base := min(max(recorded, minLatencyMS), maxLatencyMS)
+	base += int64(s.draw("latency", req, c.Operation, c.Payload, strconv.Itoa(c.th.sent[c.Payload])) % uint64(base/5+1))
+	extra := int64(0)
+	if l := s.opts.Limits; l.SlowAbove > 0 && h.inFlight > l.SlowAbove {
+		extra = int64(h.inFlight-l.SlowAbove) * int64(l.SlowStepMS)
+	}
+
+	answer, status := Answer{Action: Respond}, "ok"
+	if fault != nil {
+		switch fault.Type {
+		case "status_429":
+			answer, status, base, extra = Answer{Reject429, retryAfter}, "429", rejectMS, 0
+		case "status_500":
+			answer, status, base, extra = Answer{Action: Fail500}, "500", rejectMS, 0
+		case "disconnect":
+			answer, status, base, extra = Answer{Action: Disconnect}, "disconnect", rejectMS, 0
+		case "latency":
+			extra += int64(cmp.Or(fault.DelayMS, latencyMS))
+		case "timeout":
+			extra += int64(cmp.Or(fault.DelayMS, defaultHangMS))
+		}
+	}
+	if extra > 0 && !c.aborted {
+		// The app may have a timeout, so let real time pass from when it made the call.
+		c.slow = true
+		c.th.running, c.th.sinceV, c.th.sinceR = true, s.clock, c.arrived
+	}
+	s.answer(c, answer, status, base+extra)
+}
+
+// full reports whether a host is at a ceiling, and how long until the per-minute
+// limit has room.
+func (s *Scheduler) full(h *host) (waitMS int64, full bool) {
+	l := s.opts.Limits
+	if l.RPM > 0 {
+		for len(h.admitted) > 0 && h.admitted[0] <= s.clock-minuteMS {
+			h.admitted = h.admitted[1:]
+		}
+		if len(h.admitted) >= l.RPM {
+			return h.admitted[0] + minuteMS - s.clock, true
+		}
+	}
+	return 0, l.MaxInFlight > 0 && h.inFlight >= l.MaxInFlight
+}
+
+// fault returns the injected fault for this call, if there is one. Calls are counted
+// for each request, so every copy meets the same trouble.
+func (s *Scheduler) fault(c *call) *config.Fault {
+	for i := range s.opts.Faults {
+		f := &s.opts.Faults[i]
+		if f.Type == "duplicate_webhook" || !strings.HasPrefix(c.Operation, f.Match) {
+			continue
+		}
+		key := strconv.Itoa(c.th.request) + "/" + strconv.Itoa(i)
+		s.matched[key]++
+		if f.Call == 0 || f.Call == s.matched[key] {
+			return f
+		}
+	}
+	return nil
+}
+
+func (s *Scheduler) answer(c *call, a Answer, status string, afterMS int64) {
+	c.answer, c.status = a, status
+	heap.Push(&s.queue, &event{at: s.clock + afterMS, kind: kindFinish, th: c.th, call: c})
+}
+
+// finish gives the app its answer, or notes that the app stopped waiting for it. It
+// reports whether the app was given anything.
+func (s *Scheduler) finish(c *call) bool {
+	if c.settled {
+		return false // the app gave up earlier
+	}
+	c.settled = true
+	if c.counted {
+		s.hosts[c.Host].inFlight--
+	}
+	e := &s.report.Events[c.event]
+	e.DurationMS, e.Status = s.clock-e.VirtualTSMS, c.status
+	if c.aborted {
+		if c.status == "ok" {
+			// The service got the call and did the work. Only the answer was lost.
+			e.Status = "timeout"
+		}
+		if !c.slow {
+			s.report.Disturbed++
+		}
+		return false
+	}
+	c.th.open--
+	s.resume(c.th)
+	if c.answer.Action != Respond {
+		c.th.failed = c.Payload
+	}
+	c.th.refused = c.answer.Action == Reject429
+	c.reply <- c.answer
+	return true
+}
+
+func (s *Scheduler) record(e store.Event) int {
+	i := len(s.report.Events)
+	e.Seq, e.ID, e.VirtualTSMS = i+1, fmt.Sprintf("evt_%03d", i+1), s.clock
+	s.report.Events = append(s.report.Events, e)
+	return i
+}
+
+func requestID(n int) string { return "req_" + strconv.Itoa(n) }
+
+// eventQueue is a heap. Its order never depends on when things physically arrived.
+type eventQueue []*event
+
+func (q eventQueue) Len() int      { return len(q) }
+func (q eventQueue) Swap(i, j int) { q[i], q[j] = q[j], q[i] }
+func (q *eventQueue) Push(x any)   { *q = append(*q, x.(*event)) }
+func (q *eventQueue) Pop() any {
+	old := *q
+	ev := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return ev
+}
+
+func (q eventQueue) Less(i, j int) bool {
+	a, b := q[i], q[j]
+	switch {
+	case a.at != b.at:
+		return a.at < b.at
+	case a.kind != b.kind:
+		return a.kind < b.kind
+	case a.th.rank != b.th.rank:
+		return a.th.rank < b.th.rank
+	case a.call != nil && b.call != nil && a.call.Operation != b.call.Operation:
+		return a.call.Operation < b.call.Operation
+	case a.call != nil && b.call != nil:
+		return a.call.Payload < b.call.Payload
+	}
+	return false
+}
