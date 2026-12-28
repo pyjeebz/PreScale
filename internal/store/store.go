@@ -103,6 +103,17 @@ func (s *Store) SaveRun(r Run) (string, error) {
 	return path, writeJSON(path, r.scrubbed(s.red))
 }
 
+// SaveReplay writes the result of replaying a seed to runs/, which isn't meant to be
+// committed. The original failure stays as it was.
+func (s *Store) SaveReplay(r Run) (string, error) {
+	r.SchemaVersion = SchemaVersion
+	if err := r.validate(); err != nil {
+		return "", err
+	}
+	path := filepath.Join(s.dir, "runs", strconv.FormatInt(r.Seed, 10)+".json")
+	return path, writeJSON(path, r.scrubbed(s.red))
+}
+
 // LoadRun reads the run saved for seed.
 func (s *Store) LoadRun(seed int64) (Run, error) {
 	var r Run
