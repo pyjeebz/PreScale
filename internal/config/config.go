@@ -46,6 +46,10 @@ type Target struct {
 	BaseURL     string `yaml:"base_url"`
 	Healthcheck string `yaml:"healthcheck"`
 	ResetCmd    string `yaml:"reset_cmd"`
+	// ReplayHeaders are added to every replayed request, for routes that need a login.
+	// Values such as "Bearer ${TEST_TOKEN}" are filled in from the environment and are
+	// never saved.
+	ReplayHeaders map[string]string `yaml:"replay_headers"`
 }
 
 // Seams configures the boundaries PreScale sits on.
@@ -64,29 +68,32 @@ type Postgres struct {
 // Amplify sets defaults for the amplify command.
 type Amplify struct {
 	DefaultMultiplier int    `yaml:"default_multiplier"`
-	MaxConcurrency    int    `yaml:"max_concurrency"`
 	SeedBudget        int    `yaml:"seed_budget"`
 	FaultProfile      string `yaml:"fault_profile"`
+	// Vary names the request fields that must differ between copies, so that they are
+	// different customers and not one customer 100 times. Nil means the usual names,
+	// such as cart_id. An empty list makes every copy identical.
+	Vary []string `yaml:"vary"`
 }
 
 // Limits are the ceilings a simulated upstream enforces. They are real limits, not
 // odds: call number max_in_flight+1 always gets a 429, and call number
-// max_in_flight never does. Zero turns a limit off.
+// max_in_flight never does. Zero turns a limit off. The JSON names are for run files.
 type Limits struct {
-	MaxInFlight  int `yaml:"max_in_flight"`
-	RPM          int `yaml:"rpm"`
-	RetryAfterMS int `yaml:"retry_after_ms"`
-	SlowAbove    int `yaml:"slow_above"`
-	SlowStepMS   int `yaml:"slow_step_ms"`
+	MaxInFlight  int `yaml:"max_in_flight" json:"max_in_flight"`
+	RPM          int `yaml:"rpm" json:"rpm"`
+	RetryAfterMS int `yaml:"retry_after_ms" json:"retry_after_ms"`
+	SlowAbove    int `yaml:"slow_above" json:"slow_above"`
+	SlowStepMS   int `yaml:"slow_step_ms" json:"slow_step_ms"`
 }
 
 // Fault is one deterministic fault in a named profile. It fires on the given call
 // to a matching seam, never by chance.
 type Fault struct {
-	Type    string `yaml:"type"`
-	Match   string `yaml:"match"`
-	Call    int    `yaml:"call"`
-	DelayMS int    `yaml:"delay_ms"`
+	Type    string `yaml:"type" json:"type"`
+	Match   string `yaml:"match" json:"match"`
+	Call    int    `yaml:"call" json:"call"`
+	DelayMS int    `yaml:"delay_ms" json:"delay_ms"`
 }
 
 // FaultTypes lists the valid Fault.Type values.
@@ -98,8 +105,10 @@ var FaultTypes = []string{
 type Invariants struct {
 	MaxRetryAmplification     int  `yaml:"max_retry_amplification"`
 	AllowDuplicateSideEffects bool `yaml:"allow_duplicate_side_effects"`
-	MaxPoolWaitMS             int  `yaml:"max_pool_wait_ms"`
-	MaxAgentRepeatedToolCalls int  `yaml:"max_agent_repeated_tool_calls"`
+	// IgnoreDuplicates lists calls that may repeat, such as "POST /v1/logs".
+	IgnoreDuplicates          []string `yaml:"ignore_duplicates"`
+	MaxPoolWaitMS             int      `yaml:"max_pool_wait_ms"`
+	MaxAgentRepeatedToolCalls int      `yaml:"max_agent_repeated_tool_calls"`
 }
 
 // Redact adds names to mask. The built-in names are always masked too.
@@ -118,7 +127,7 @@ func Default() Config {
 			LLMUpstreamMatch: []string{"api.openai.com", "api.anthropic.com"},
 			Postgres:         Postgres{ListenPort: 15432, MaxPoolSize: 10},
 		},
-		Amplify:    Amplify{DefaultMultiplier: 100, MaxConcurrency: 64, SeedBudget: 25, FaultProfile: LoadThreshold},
+		Amplify:    Amplify{DefaultMultiplier: 100, SeedBudget: 1, FaultProfile: LoadThreshold},
 		Limits:     Limits{MaxInFlight: 10, RetryAfterMS: 1000, SlowAbove: 8, SlowStepMS: 20},
 		Invariants: Invariants{MaxRetryAmplification: 3, MaxPoolWaitMS: 500, MaxAgentRepeatedToolCalls: 3},
 	}
@@ -183,7 +192,6 @@ func (c *Config) validate() error {
 		{"seams.postgres.listen_port", c.Seams.Postgres.ListenPort, 1, 65535},
 		{"seams.postgres.max_pool_size", c.Seams.Postgres.MaxPoolSize, 1, 10000},
 		{"amplify.default_multiplier", c.Amplify.DefaultMultiplier, 1, MaxMultiplier},
-		{"amplify.max_concurrency", c.Amplify.MaxConcurrency, 1, MaxMultiplier},
 		{"amplify.seed_budget", c.Amplify.SeedBudget, 1, 10000},
 		{"limits.max_in_flight", c.Limits.MaxInFlight, 0, 1000000},
 		{"limits.rpm", c.Limits.RPM, 0, 1000000000},
@@ -233,11 +241,14 @@ schema_version: "1"
 target:
   base_url: "http://127.0.0.1:8080"
   # healthcheck: "/healthz"
-  # reset_cmd: "./scripts/reset-test-db.sh"   # runs between attempts
+  # reset_cmd: "./scripts/reset-test-db.sh"   # runs before each attempt
+  # replay_headers:                            # for routes that need a login
+  #   authorization: "Bearer ${TEST_TOKEN}"    # read from your environment, never saved
 
 amplify:
   default_multiplier: 100       # try up to this many copies at once
   fault_profile: load-threshold # fail only by going over the limits below
+  # vary: [cart_id, email]      # fields that must differ between copies
 
 # Ceilings the simulated upstream APIs enforce.
 limits:
