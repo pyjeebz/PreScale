@@ -1,0 +1,127 @@
+package httpseam
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/pyjeebz/prescale/internal/redact"
+	"github.com/pyjeebz/prescale/internal/store"
+)
+
+// live is a call the app just made, reduced to what matching needs.
+type live struct {
+	method, host, path string
+	payload            string
+}
+
+func describe(red *redact.Redactor, method string, u *url.URL, h http.Header, body []byte) live {
+	// Recorded calls had their secrets masked, so mask this one before comparing.
+	query, _ := red.Text(u.RawQuery)
+	masked, _ := red.Body(h.Get("Content-Type"), body)
+	sum := sha256.New()
+	for _, part := range []string{method, u.Host, u.EscapedPath(), query, string(masked)} {
+		sum.Write([]byte(part))
+		sum.Write([]byte{0})
+	}
+	return live{method, u.Host, u.EscapedPath(), "sha256:" + hex.EncodeToString(sum.Sum(nil))}
+}
+
+type stub struct {
+	live
+	call store.Call
+}
+
+// stubs finds the recorded answer for a call. Its choice depends only on what the
+// same request has asked before, never on other requests.
+type stubs struct {
+	all []stub
+
+	mu       sync.Mutex
+	asked    map[string][]string // different payloads so far, by request and route
+	answered map[string]int      // answers given so far, by request and payload
+}
+
+func newStubs(red *redact.Redactor, calls []store.Call) (*stubs, error) {
+	s := &stubs{asked: map[string][]string{}, answered: map[string]int{}}
+	for _, c := range calls {
+		u, err := url.Parse(c.Request.URL)
+		if err != nil {
+			return nil, err
+		}
+		s.all = append(s.all, stub{describe(red, c.Request.Method, u, c.Request.Header, c.Request.Body), c})
+	}
+	return s, nil
+}
+
+// match finds the answer for the call l made by request. It tries, in order:
+//
+//  1. The same call. When it was recorded several times, as with polling, the answers
+//     are given in turn and the last one repeats.
+//  2. The same method, host and path with different content, such as a new ID or a
+//     timestamp. The first new content gets the first answer, and so on.
+//  3. The same, when the paths differ only in parts that look like IDs.
+func (s *stubs) match(request string, l live) *store.Call {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var same, route, alike []*store.Call
+	for i := range s.all {
+		st := &s.all[i]
+		if st.method != l.method || st.host != l.host {
+			continue
+		}
+		switch {
+		case st.payload == l.payload:
+			same = append(same, &st.call)
+			fallthrough
+		case st.path == l.path:
+			route = append(route, &st.call)
+		case shape(st.path) == shape(l.path):
+			alike = append(alike, &st.call)
+		}
+	}
+	if len(same) > 0 {
+		return same[min(s.answered[request+l.payload], len(same)-1)]
+	}
+	if len(route) == 0 {
+		route = alike
+	}
+	if len(route) == 0 {
+		return nil
+	}
+	key := request + " " + l.method + " " + l.host + shape(l.path)
+	i := slices.Index(s.asked[key], l.payload)
+	if i < 0 {
+		i = len(s.asked[key])
+		s.asked[key] = append(s.asked[key], l.payload)
+	}
+	return route[min(i, len(route)-1)]
+}
+
+// used notes that the app got an answer, so a repeat of the call gets the next one. A
+// call that was refused doesn't count.
+func (s *stubs) used(request string, l live) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answered[request+l.payload]++
+}
+
+var version = regexp.MustCompile(`^v\d+$`)
+
+// shape replaces the parts of a path that look like IDs: those with a digit in them,
+// other than an API version.
+func shape(path string) string {
+	parts := strings.Split(path, "/")
+	for i, p := range parts {
+		if strings.ContainsAny(p, "0123456789") && !version.MatchString(p) {
+			parts[i] = "*"
+		}
+	}
+	return strings.Join(parts, "/")
+}
