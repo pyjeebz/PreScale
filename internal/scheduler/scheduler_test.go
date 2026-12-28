@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -213,6 +214,80 @@ func TestLoadCausesTimeoutsOnlyWhenItShould(t *testing.T) {
 	swamped := Options{Seed: 5, Limits: config.Limits{SlowAbove: 8, SlowStepMS: 20}}
 	if rep := run(t, swamped, patient, 30); most(rep, "POST /orders", "timeout") == 0 || rep.Disturbed != 0 {
 		t.Errorf("30 copies: %d timeouts, disturbed %d; want some, and 0", most(rep, "POST /orders", "timeout"), rep.Disturbed)
+	}
+}
+
+// db runs one transaction that holds its connection during a slow outside call, which is
+// how pools run dry.
+func db(ctx context.Context, s *Scheduler, conn string, patience time.Duration) string {
+	statement := func(op string, holds bool) bool {
+		ctx, cancel := context.WithTimeout(ctx, patience)
+		defer cancel()
+		ans := s.Do(ctx, Call{
+			Seam: "pg", Host: "postgres", Operation: op, Payload: op + conn, Conn: conn, Holds: holds,
+			Resolve: func(int) (int64, bool) { return 1, true },
+		})
+		return ans.Action == Respond && ctx.Err() == nil
+	}
+	if !statement("BEGIN", true) {
+		return "503"
+	}
+	shop{s: s}.call(ctx, "GET /slow")
+	statement("INSERT orders", true)
+	statement("COMMIT", false)
+	return "200"
+}
+
+func TestDatabasePool(t *testing.T) {
+	waits := func(n int, patience time.Duration) (longest int64, rep Report) {
+		s := New(Options{Seed: 7, Limits: config.Limits{DBPool: 3}})
+		var next atomic.Int64
+		rep, err := s.Run(t.Context(), "POST /buy", n, func(ctx context.Context, _ int) string {
+			return db(ctx, s, fmt.Sprint("conn", next.Add(1)), patience)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range rep.Events {
+			longest = max(longest, e.WaitedMS)
+		}
+		return longest, rep
+	}
+	if longest, rep := waits(3, time.Minute); longest != 0 || inboundStatuses(rep)["200"] != 3 {
+		t.Errorf("3 requests for 3 places: longest wait %d ms, %v", longest, inboundStatuses(rep))
+	}
+	// Each one holds its place for a bit over 100 ms, so the 10th waits for three turns.
+	longest, rep := waits(10, time.Minute)
+	if longest < 300 || longest > 500 || inboundStatuses(rep)["200"] != 10 || rep.LimitTripped {
+		t.Errorf("10 requests for 3 places: longest wait %d ms, %v", longest, inboundStatuses(rep))
+	}
+	for range 5 {
+		if _, again := waits(10, time.Minute); !reflect.DeepEqual(again, rep) {
+			t.Fatalf("the same seed gave different events:\n%s", diff(rep.Events, again.Events))
+		}
+	}
+	// An app that only waits 250 ms for its turn turns people away, and that isn't our fault.
+	_, rep = waits(10, 250*time.Millisecond)
+	if got := inboundStatuses(rep); got["503"] == 0 || got["200"] < 6 || rep.Disturbed != 0 {
+		t.Errorf("impatient app: %v, disturbed %d", got, rep.Disturbed)
+	}
+	for _, e := range rep.Events {
+		if e.Status == "" {
+			t.Errorf("event without a status: %+v", e)
+		}
+	}
+}
+
+func TestClosedConnectionGivesItsPlaceBack(t *testing.T) {
+	s := New(Options{Limits: config.Limits{DBPool: 1}})
+	_, err := s.Run(t.Context(), "POST /buy", 2, func(ctx context.Context, r int) string {
+		conn := fmt.Sprint("conn", r)
+		s.Do(ctx, Call{Seam: "pg", Host: "postgres", Operation: "BEGIN", Payload: conn, Conn: conn, Holds: true, Resolve: func(int) (int64, bool) { return 1, true }})
+		s.Release("postgres", conn) // the app dropped it without a COMMIT
+		return "200"
+	})
+	if err != nil {
+		t.Errorf("the second request never got a place: %v", err)
 	}
 }
 
