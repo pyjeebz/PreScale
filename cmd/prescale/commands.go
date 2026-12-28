@@ -15,160 +15,194 @@ import (
 
 	"github.com/pyjeebz/prescale/internal/config"
 	"github.com/pyjeebz/prescale/internal/redact"
+	"github.com/pyjeebz/prescale/internal/runner"
 	"github.com/pyjeebz/prescale/internal/store"
 )
 
-// notBuilt is returned by commands whose engine comes in a later step. It is never
-// a pass, so nobody can mistake a stub for a clean result.
-func notBuilt(command string) error {
-	return usageErr("", "%s checks its input but can't run yet; the engine isn't built", command)
+// exits maps a run's status to its exit code.
+var exits = map[store.Status]int{
+	store.StatusPass: exitPass, store.StatusFail: exitFail, store.StatusInconclusive: exitInconclusive,
 }
 
-func (a *app) record(args []string) error {
+func (a *app) record(args []string) (int, error) {
 	ours, command, found := splitCommand(args)
 	fl := flag.NewFlagSet("record", flag.ContinueOnError)
 	configPath := configFlag(fl)
 	port := fl.Int("port", 0, "`port` the app listens on (default: from target.base_url)")
 	flow := fl.String("flow", "", "`name` for the recording (default: from the request path)")
 	if err := a.parse(fl, ours); err != nil {
-		return err
+		return 0, err
 	}
-	if !found || len(command) == 0 {
-		return usageErr("prescale record -- ./my-app", "record: no command to run")
+	if found && len(command) == 0 {
+		return 0, usageErr("prescale record -- ./my-app", "record: no command to run")
 	}
-	cfg, _, err := a.open(*configPath)
+	r, err := a.runner(*configPath)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	if !found {
+		if r.Config.Target.StartCmd == "" {
+			return 0, usageErr("prescale record -- ./my-app", "record: no command to run")
+		}
+		command = []string{"sh", "-c", r.Config.Target.StartCmd}
 	}
 	if *port == 0 {
-		if *port, err = basePort(cfg.Target.BaseURL); err != nil {
-			return usageErr("prescale record --port 8080 -- ./my-app", "record: %v", err)
+		if *port, err = basePort(r.Config.Target.BaseURL); err != nil {
+			return 0, usageErr("prescale record --port 8080 -- ./my-app", "record: %v", err)
 		}
 	}
 	if *port < 1 || *port > 65535 {
-		return usageErr("prescale record --port 8080 -- ./my-app", "record: port %d isn't between 1 and 65535", *port)
+		return 0, usageErr("prescale record --port 8080 -- ./my-app", "record: port %d isn't between 1 and 65535", *port)
+	}
+	if *flow == "" {
+		*flow = r.Config.Flow
 	}
 	if *flow != "" {
 		if err := store.CheckName(*flow); err != nil {
-			return usageErr("", "record: %v", err)
+			return 0, usageErr("", "record: %v", err)
 		}
 	}
-	return notBuilt("record")
+	r.AppOutput = a.stderr
+	got, err := r.Record(a.ctx, runner.RecordOptions{Name: *flow, Command: command, Port: *port})
+	if err != nil {
+		return 0, err
+	}
+	a.showRecording(got)
+	return exitPass, nil
 }
 
-func (a *app) amplify(args []string) error {
+func (a *app) amplify(args []string) (int, error) {
 	fl := flag.NewFlagSet("amplify", flag.ContinueOnError)
 	configPath := configFlag(fl)
 	flow := fl.String("flow", "", "recorded flow `name` (default: the only one, or flow in prescale.yaml)")
 	at := fl.String("at", "", "try up to this many `copies` at once, such as 100x")
-	fl.String("faults", "", "fault `profile` (default: "+config.LoadThreshold+", which injects nothing)")
+	faults := fl.String("faults", "", "fault `profile`: "+strings.Join(runner.Profiles(config.Config{}), ", ")+", or one from prescale.yaml (default: "+config.LoadThreshold+", which injects nothing)")
 	var seed *int64
 	fl.Func("seed", "`number` that fixes the schedule (default: random, and printed)", seedFlag(&seed))
 	if err := a.parse(fl, args); err != nil {
-		return err
+		return 0, err
 	}
+	most := 0
 	if *at != "" {
-		if _, err := parseMultiplier(*at); err != nil {
-			return usageErr("prescale amplify --at 100x", "amplify: %v", err)
+		var err error
+		if most, err = parseMultiplier(*at); err != nil {
+			return 0, usageErr("prescale amplify --at 100x", "amplify: %v", err)
 		}
 	}
-	cfg, st, err := a.open(*configPath)
+	r, err := a.runner(*configPath)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := pickFlow(st, *flow, cfg.Flow); err != nil {
-		return err
+	f, err := pickFlow(r.Store, *flow, r.Config.Flow)
+	if err != nil {
+		return 0, err
 	}
-	return notBuilt("amplify")
+	res, err := r.Amplify(a.ctx, runner.AmplifyOptions{Flow: f, Most: most, Faults: *faults, Seed: seed})
+	if err != nil {
+		return 0, err
+	}
+	a.showResult(res, false)
+	return exits[res.Run.Status], nil
 }
 
-func (a *app) replay(args []string) error {
+func (a *app) replay(args []string) (int, error) {
 	fl := flag.NewFlagSet("replay", flag.ContinueOnError)
 	configPath := configFlag(fl)
 	var seed *int64
 	fl.Func("seed", "`number` of the saved failure (required)", seedFlag(&seed))
 	if err := a.parse(fl, args); err != nil {
-		return err
+		return 0, err
 	}
 	if seed == nil {
-		return usageErr("prescale replay --seed 4819", "replay: --seed is required")
+		return 0, usageErr("prescale replay --seed 4819", "replay: --seed is required")
 	}
-	_, st, err := a.open(*configPath)
+	r, err := a.runner(*configPath)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	run, err := st.LoadRun(*seed)
+	run, err := r.Store.LoadRun(*seed)
 	if errors.Is(err, store.ErrNotFound) {
-		return usageErr(savedSeeds(st), "replay: no saved run for seed %d in %s", *seed, store.DefaultDir)
+		return 0, usageErr(savedSeeds(r.Store), "replay: no saved run for seed %d in %s", *seed, store.DefaultDir)
 	}
 	if err != nil {
-		return usageErr("", "replay: %v", err)
+		return 0, usageErr("", "replay: %v", err)
 	}
-	if _, err := pickFlow(st, run.FlowName, ""); err != nil {
-		return err
+	f, err := pickFlow(r.Store, run.FlowName, "")
+	if err != nil {
+		return 0, err
 	}
-	return notBuilt("replay")
+	res, err := r.Replay(a.ctx, run, f)
+	if err != nil {
+		return 0, err
+	}
+	a.showResult(res, true)
+	return exits[res.Run.Status], nil
 }
 
-func (a *app) mcp(args []string) error {
+func (a *app) mcp(args []string) (int, error) {
 	if err := a.parse(flag.NewFlagSet("mcp", flag.ContinueOnError), args); err != nil {
-		return err
+		return 0, err
 	}
-	return notBuilt("mcp")
+	return 0, usageErr("use record, amplify and replay with --json", "mcp isn't built yet")
 }
 
-func (a *app) version(args []string) error {
+func (a *app) version(args []string) (int, error) {
 	if err := a.parse(flag.NewFlagSet("version", flag.ContinueOnError), args); err != nil {
-		return err
+		return 0, err
 	}
 	if a.json {
 		a.printJSON(map[string]string{"schema_version": "1", "prescale_version": version})
-		return nil
+		return exitPass, nil
 	}
 	fmt.Fprintf(a.stdout, "prescale %s\n", version)
-	return nil
+	return exitPass, nil
 }
 
-func (a *app) init(args []string) error {
+func (a *app) init(args []string) (int, error) {
 	if err := a.parse(flag.NewFlagSet("init", flag.ContinueOnError), args); err != nil {
-		return err
+		return 0, err
 	}
 	path := filepath.Join(a.dir, config.DefaultPath)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if errors.Is(err, fs.ErrExist) {
-		return usageErr("", "init: %s already exists; it wasn't changed", config.DefaultPath)
+		return 0, usageErr("", "init: %s already exists; it wasn't changed", config.DefaultPath)
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	_, err = f.WriteString(config.Starter)
 	if err := errors.Join(err, f.Close()); err != nil {
-		return err
+		return 0, err
 	}
 	if a.json {
 		a.printJSON(map[string]string{"schema_version": "1", "status": "pass", "created": config.DefaultPath})
-		return nil
+		return exitPass, nil
 	}
 	fmt.Fprintf(a.stdout, "wrote %s\nnext: prescale record -- ./my-app\n", config.DefaultPath)
-	return nil
+	return exitPass, nil
 }
 
 func configFlag(fl *flag.FlagSet) *string {
 	return fl.String("config", "", "settings `file` (default: "+config.DefaultPath+", if there is one)")
 }
 
-// open loads the settings and the store that uses them.
-func (a *app) open(configPath string) (config.Config, *store.Store, error) {
+// runner loads the settings and returns a Runner for the project.
+func (a *app) runner(configPath string) (*runner.Runner, error) {
 	path, optional := configPath, false
 	if path == "" {
 		path, optional = filepath.Join(a.dir, config.DefaultPath), true
 	}
 	cfg, err := config.Load(path, optional)
 	if err != nil {
-		return cfg, nil, usageErr("", "%v", err)
+		return nil, usageErr("", "%v", err)
 	}
 	red := redact.New(slices.Concat(cfg.Redact.Headers, cfg.Redact.JSONFields)...)
-	return cfg, store.Open(filepath.Join(a.dir, store.DefaultDir), red), nil
+	return &runner.Runner{
+		Dir: a.dir, Version: version, Config: cfg, Redactor: red,
+		Store: store.Open(filepath.Join(a.dir, store.DefaultDir), red),
+		// Progress goes to stderr, so that stdout holds only the result.
+		Progress: func(format string, args ...any) { fmt.Fprintf(a.stderr, format+"\n", args...) },
+	}, nil
 }
 
 // pickFlow finds the flow to run: the one asked for, the one in the settings, or
