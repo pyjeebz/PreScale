@@ -158,6 +158,17 @@ func TestArgs(t *testing.T) {
 	}
 }
 
+func TestDecoy(t *testing.T) {
+	if got, ok := Decoy(stripeKey); !ok || got != "sk"+"_live_"+strings.Repeat("0", 24) {
+		t.Errorf("Decoy(Stripe key) = %q, %v", got, ok)
+	}
+	for _, keep := range []string{jwt, "hunter2", "http://127.0.0.1:8080", "whsec" + "_" + strings.Repeat("a", 24), "sk"} {
+		if got, ok := Decoy(keep); ok || got != keep {
+			t.Errorf("Decoy(%q) = %q, %v; an app may need this one", keep, got, ok)
+		}
+	}
+}
+
 func FuzzBody(f *testing.F) {
 	f.Add("application/json", `{"password":"p","a":[1,{"b":"c"}]}`)
 	f.Add("text/event-stream", "data: {\"token\":\"t\"}\n\n")
