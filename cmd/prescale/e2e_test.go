@@ -145,12 +145,18 @@ func (l *lockedBuffer) String() string {
 func (p *project) want(code int, args ...string) resultJSON {
 	p.t.Helper()
 	got, stdout, stderr := runIn(p.dir, append(args, "--json")...)
-	var res resultJSON
-	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
-		p.t.Fatalf("%v: stdout isn't JSON: %v\n%s\n%s", args, err, stdout, stderr)
-	}
+	res := parseResult(p.t, stdout)
 	if got != code || res.ExitCode != code {
 		p.t.Fatalf("%v: exit %d (JSON says %d), want %d\n%s\n%s", args, got, res.ExitCode, code, stdout, stderr)
+	}
+	return res
+}
+
+func parseResult(t *testing.T, stdout string) resultJSON {
+	t.Helper()
+	var res resultJSON
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Errorf("stdout isn't JSON: %v\n%s", err, stdout)
 	}
 	return res
 }
