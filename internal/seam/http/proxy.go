@@ -5,6 +5,7 @@ package httpseam
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -29,7 +30,8 @@ type Proxy struct {
 	ca       *CA
 	ln       net.Listener
 	srv      *http.Server
-	stop     context.CancelFunc // ends open tunnels, which srv doesn't track
+	ctx      context.Context // ends with the proxy, for tunnels, which srv doesn't track
+	stop     context.CancelFunc
 }
 
 // Listen starts a proxy on addr, which should be a loopback address. A nil inbound
@@ -40,11 +42,8 @@ func Listen(addr string, ca *CA, inbound, outbound http.Handler) (*Proxy, error)
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	p := &Proxy{inbound: inbound, outbound: outbound, ca: ca, ln: ln, stop: stop}
-	p.srv = &http.Server{
-		Handler: p, ReadHeaderTimeout: 10 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return ctx },
-	}
+	p := &Proxy{inbound: inbound, outbound: outbound, ca: ca, ln: ln, ctx: ctx, stop: stop}
+	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: 10 * time.Second}
 	go p.srv.Serve(ln) //nolint:errcheck // always returns ErrServerClosed after Close
 	return p, nil
 }
@@ -86,16 +85,24 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	closeOnStop := context.AfterFunc(r.Context(), func() { conn.Close() }) //nolint:errcheck // closing anyway
+	// Don't use r.Context() here, or read through buf for longer than needed. The server
+	// that handles the calls inside interrupts its reads between two calls. The outer
+	// server would take that for the client leaving, and cancel r.Context().
+	closeOnStop := context.AfterFunc(p.ctx, func() { conn.Close() }) //nolint:errcheck // closing anyway
 	defer closeOnStop()
-	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		return
-	}
-	first, err := buf.Peek(1)
+	early, err := buf.Peek(buf.Reader.Buffered())
 	if err != nil {
 		return
 	}
-	inner := net.Conn(&bufferedConn{conn, buf.Reader})
+	in := bufio.NewReader(io.MultiReader(bytes.NewReader(early), conn))
+	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	first, err := in.Peek(1)
+	if err != nil {
+		return
+	}
+	inner := net.Conn(&bufferedConn{conn, in})
 	scheme := "http"
 	if first[0] == 22 { // a TLS handshake
 		scheme = "https"
