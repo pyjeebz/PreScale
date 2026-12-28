@@ -1,0 +1,188 @@
+// Package httpseam sits between an app and the HTTP services it calls. While
+// recording it passes traffic through and keeps a copy. While replaying it answers
+// from the copy, so nothing leaves the machine.
+package httpseam
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// maxBody is the largest request or response the seam will hold.
+const maxBody = 10 << 20
+
+// Proxy is one local listener that serves both sides of the app. A request for a
+// path ("POST /checkout") is meant for the app. A request for a full address
+// ("POST http://api.test/v1/charges") comes from the app, because its HTTP client was
+// told to use this proxy.
+type Proxy struct {
+	inbound  http.Handler
+	outbound http.Handler
+	ca       *CA
+	ln       net.Listener
+	srv      *http.Server
+	stop     context.CancelFunc // ends open tunnels, which srv doesn't track
+}
+
+// Listen starts a proxy on addr, which should be a loopback address. A nil inbound
+// refuses requests for the app.
+func Listen(addr string, ca *CA, inbound, outbound http.Handler) (*Proxy, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	p := &Proxy{inbound: inbound, outbound: outbound, ca: ca, ln: ln, stop: stop}
+	p.srv = &http.Server{
+		Handler: p, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	go p.srv.Serve(ln) //nolint:errcheck // always returns ErrServerClosed after Close
+	return p, nil
+}
+
+// URL is the proxy's address, such as "http://127.0.0.1:19090".
+func (p *Proxy) URL() string { return "http://" + p.ln.Addr().String() }
+
+// Close stops the proxy at once.
+func (p *Proxy) Close() error {
+	p.stop()
+	return p.srv.Close()
+}
+
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodConnect:
+		p.tunnel(w, r)
+	case r.URL.IsAbs():
+		p.outbound.ServeHTTP(w, r)
+	case p.inbound != nil:
+		p.inbound.ServeHTTP(w, r)
+	default:
+		http.Error(w, "prescale: this port only takes calls made by the app", http.StatusNotFound)
+	}
+}
+
+// tunnel handles CONNECT, which clients use for HTTPS, and some for plain HTTP too.
+// It ends the encryption here with a certificate from our own CA, so the calls inside
+// can be seen.
+func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
+	target := r.Host
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "prescale: can't open a tunnel", http.StatusInternalServerError)
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	closeOnStop := context.AfterFunc(r.Context(), func() { conn.Close() }) //nolint:errcheck // closing anyway
+	defer closeOnStop()
+	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	first, err := buf.Peek(1)
+	if err != nil {
+		return
+	}
+	inner := net.Conn(&bufferedConn{conn, buf.Reader})
+	scheme := "http"
+	if first[0] == 22 { // a TLS handshake
+		scheme = "https"
+		inner = tls.Server(inner, p.ca.config(target))
+	}
+	host := strings.TrimSuffix(target, map[string]string{"http": ":80", "https": ":443"}[scheme])
+
+	l := newOneConn(inner)
+	srv := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog:          quiet,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.URL.Scheme, r.URL.Host = scheme, host
+			p.outbound.ServeHTTP(w, r)
+		}),
+	}
+	_ = srv.Serve(l) // ends when the connection does
+}
+
+// bufferedConn reads what was already buffered before reading the connection.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+
+// oneConn is a listener that hands out one connection and closes along with it.
+type oneConn struct {
+	conn net.Conn
+	give chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func newOneConn(c net.Conn) *oneConn {
+	l := &oneConn{give: make(chan net.Conn, 1), done: make(chan struct{})}
+	l.conn = &notifyConn{c, l}
+	l.give <- l.conn
+	return l
+}
+
+func (l *oneConn) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.give:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *oneConn) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *oneConn) Addr() net.Addr { return l.conn.LocalAddr() }
+
+type notifyConn struct {
+	net.Conn
+	l *oneConn
+}
+
+func (c *notifyConn) Close() error { return errors.Join(c.l.Close(), c.Conn.Close()) }
+
+var errTooBig = errors.New("body is larger than 10 MB")
+
+func readBody(r io.Reader) ([]byte, error) {
+	if r == nil {
+		return nil, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(r, maxBody+1))
+	if err == nil && len(b) > maxBody {
+		err = errTooBig
+	}
+	return b, err
+}
+
+// hopHeaders belong to one connection, not to the message.
+var hopHeaders = []string{
+	"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+	"Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+func cleanHeader(h http.Header, also ...string) http.Header {
+	h = h.Clone()
+	for _, name := range append(also, hopHeaders...) {
+		h.Del(name)
+	}
+	if len(h) == 0 {
+		return nil
+	}
+	return h
+}
