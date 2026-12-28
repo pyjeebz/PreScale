@@ -1,0 +1,222 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/pyjeebz/prescale/internal/config"
+	"github.com/pyjeebz/prescale/internal/redact"
+	"github.com/pyjeebz/prescale/internal/store"
+)
+
+// The test binary doubles as the app under test. testApp names its behaviour.
+const testApp = "PRESCALE_TEST_APP"
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(testApp); mode != "" {
+		runTestApp(mode)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func runTestApp(mode string) {
+	http.HandleFunc("POST /buy", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case mode == "login" && r.Header.Get("Authorization") != "Bearer letmein":
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		case mode == "lookup" && !strings.Contains(string(body), `"cart_1"`):
+			w.WriteHeader(http.StatusNotFound)
+			return
+		case mode == "crash":
+			fmt.Println("panic: nil cart for token=hunter2")
+			os.Exit(3)
+		}
+		resp, err := http.Post("http://api.localhost/v1/sales?key="+os.Getenv("SHOP_KEY"), "application/json", strings.NewReader(string(body)))
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+	})
+	fmt.Fprintln(os.Stderr, http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil))
+	os.Exit(1)
+}
+
+func setup(t *testing.T, mode string, settings func(*config.Config)) (*Runner, store.Flow) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	t.Setenv(testApp, mode)
+	t.Setenv("PORT", fmt.Sprint(port))
+	t.Setenv("SHOP_KEY", "plain")
+
+	cfg := config.Default()
+	if settings != nil {
+		settings(&cfg)
+	}
+	red := redact.New()
+	flow := store.Flow{
+		Name: "buy", Target: store.FlowTarget{Command: []string{os.Args[0]}, Port: port},
+		Trigger: store.Exchange{
+			Request:  store.Request{Method: "POST", URL: "http://127.0.0.1/buy", Header: http.Header{"Authorization": {redact.Mask}}, Body: store.Body(`{"cart_id":"cart_1"}`)},
+			Response: store.Response{Status: 200},
+		},
+		Calls: []store.Call{{Seq: 1, Seam: "http", Exchange: store.Exchange{
+			Request:  store.Request{Method: "POST", URL: "http://api.localhost/v1/sales?key=plain", Header: http.Header{"Content-Type": {"application/json"}}, Body: store.Body(`{"cart_id":"cart_1"}`)},
+			Response: store.Response{Status: 200, Body: store.Body(`{"id":"sale_1"}`)},
+		}}},
+	}
+	return &Runner{Dir: t.TempDir(), Config: cfg, Redactor: red, Store: store.Open(t.TempDir(), red)}, flow
+}
+
+func amplify(t *testing.T, r *Runner, flow store.Flow, most int) (Result, error) {
+	t.Helper()
+	return r.Amplify(context.Background(), AmplifyOptions{Flow: flow, Most: most})
+}
+
+func TestPassAndReset(t *testing.T) {
+	r, flow := setup(t, "plain", func(c *config.Config) { c.Target.ResetCmd = "echo x >> resets" })
+	res, err := amplify(t, r, flow, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Run.Status != store.StatusPass || res.Run.Outcome.Reason != store.ReasonLimitNotReached || res.PassedUpTo != 3 || res.Run.Outcome.PeakInFlight != 3 || res.Path != "" {
+		t.Errorf("result = %+v", res)
+	}
+	// 2 warm-up runs, then 1, 2 and 3 copies.
+	if data, err := os.ReadFile(r.Dir + "/resets"); err != nil || len(data) != 2*5 {
+		t.Errorf("reset ran %d times, want 5 (%v)", len(data)/2, err)
+	}
+}
+
+func TestLogin(t *testing.T) {
+	r, flow := setup(t, "login", nil)
+	res, err := amplify(t, r, flow, 2)
+	if err != nil || res.Run.Status != store.StatusInconclusive || res.Run.Outcome.Reason != store.ReasonEarlyError {
+		t.Fatalf("without a login: %+v, %v", res.Run, err)
+	}
+
+	r.Config.Target.ReplayHeaders = map[string]string{"authorization": "Bearer ${TEST_LOGIN}"}
+	if _, err = amplify(t, r, flow, 2); err == nil || !strings.Contains(err.Error(), "TEST_LOGIN") {
+		t.Errorf("unset variable: %v", err)
+	}
+	t.Setenv("TEST_LOGIN", "letmein")
+	if res, err = amplify(t, r, flow, 2); err != nil || res.Run.Status != store.StatusPass {
+		t.Errorf("with a login: %+v, %v", res.Run, err)
+	}
+	r.Config.Target.ReplayHeaders = map[string]string{"authorization": "Bearer letmein"}
+	if _, err = amplify(t, r, flow, 2); err == nil || !strings.Contains(err.Error(), "secret written in prescale.yaml") {
+		t.Errorf("secret in the settings: %v", err)
+	}
+}
+
+func TestAppThatLooksIDsUpGetsIdenticalCopies(t *testing.T) {
+	r, flow := setup(t, "lookup", nil)
+	res, err := amplify(t, r, flow, 4)
+	if err != nil || res.Run.Status != store.StatusPass || !res.Run.Config.IdenticalCopies || len(res.Notes) != 1 {
+		t.Errorf("result = %+v, %v", res, err)
+	}
+	r.Config.Amplify.Vary = []string{"cart_id"} // asked for, so don't quietly do otherwise
+	if res, err = amplify(t, r, flow, 4); err != nil || res.Run.Outcome.Reason != store.ReasonEarlyError {
+		t.Errorf("with vary set: %+v, %v", res.Run.Outcome, err)
+	}
+}
+
+func TestCrashIsAnEnvironmentError(t *testing.T) {
+	r, flow := setup(t, "crash", nil)
+	_, err := amplify(t, r, flow, 1)
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != Environment || !strings.Contains(e.Msg, "nil cart") {
+		t.Fatalf("error = %v", err)
+	}
+	if !strings.Contains(e.Msg, "with 1 copy, seed ") {
+		t.Errorf("the message doesn't say what set it off: %s", e.Msg)
+	}
+	if strings.Contains(e.Msg, "hunter2") {
+		t.Errorf("the app's output wasn't masked: %s", e.Msg)
+	}
+}
+
+func TestBusyPort(t *testing.T) {
+	r, flow := setup(t, "plain", nil)
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", flow.Target.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := amplify(t, r, flow, 1); err == nil || !strings.Contains(err.Error(), "already running on port") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func TestRecordedSecretInCommand(t *testing.T) {
+	r, flow := setup(t, "plain", nil)
+	flow.Target.Command = []string{"./app", "--api-key", redact.Mask}
+	if _, err := amplify(t, r, flow, 1); err == nil || !strings.Contains(err.Error(), "had a secret in it") {
+		t.Errorf("error = %v", err)
+	}
+	r.Config.Target.StartCmd = "exec " + os.Args[0]
+	if res, err := amplify(t, r, flow, 1); err != nil || res.Run.Status != store.StatusPass {
+		t.Errorf("with start_cmd: %+v, %v", res.Run, err)
+	}
+}
+
+func TestSafeEnv(t *testing.T) {
+	live := "sk" + "_live_" + strings.Repeat("a1", 12)
+	got := safeEnv([]string{"STRIPE_KEY=" + live, "JWT_SECRET=hunter2", "A=b=c", "EMPTY="})
+	want := []string{"STRIPE_KEY=" + "sk" + "_live_" + strings.Repeat("0", 24), "JWT_SECRET=hunter2", "A=b=c", "EMPTY="}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestOnlyLocalDatabases(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		ok    bool
+	}{
+		{"postgres://u:p@localhost:5432/db", true},
+		{"postgres://u:p@127.0.0.1/db", true},
+		{"postgresql://u:p@db:5432/app", true},
+		{"redis://10.0.0.5:6379", true},
+		{"postgres://u:p@db.example.com/app", false},
+		{"mongodb+srv://u:p@cluster0.abc.mongodb.net/x", false},
+		{"redis://8.8.8.8:6379", false},
+		{"https://api.example.com", true}, // goes through the proxy
+		{"just text", true},
+	} {
+		err := checkDatabases([]string{"DATABASE_URL=" + tt.value})
+		if (err == nil) != tt.ok {
+			t.Errorf("%s: error = %v, want ok = %v", tt.value, err, tt.ok)
+		}
+		if err != nil && strings.Contains(err.Error(), "u:p") {
+			t.Errorf("the password is in the message: %v", err)
+		}
+	}
+}
+
+func TestNameFor(t *testing.T) {
+	for url, want := range map[string]string{
+		"http://x/checkout": "checkout", "http://x/api/v1/orders?id=1": "api-v1-orders", "http://x/": "root",
+		"http://x/" + strings.Repeat("a", 80): strings.Repeat("a", 64),
+	} {
+		if got := nameFor(url); got != want || store.CheckName(got) != nil {
+			t.Errorf("nameFor(%s) = %q, want %q", url, got, want)
+		}
+	}
+}
