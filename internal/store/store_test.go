@@ -28,6 +28,7 @@ func sampleFlow() Flow {
 			},
 			Response: Response{Status: 200, Header: http.Header{"Set-Cookie": {"s=SECRET5"}}, Body: Body(`{"ok":true}`)},
 		},
+		Startup: []Call{{Seq: 1, Seam: "http", Exchange: Exchange{Request: Request{Method: "GET", URL: "https://api.test/config?api_key=SECRET9"}}}},
 		Calls: []Call{{
 			Seq: 1, Seam: "http", OffsetMS: 3,
 			Exchange: Exchange{
@@ -66,8 +67,8 @@ func TestFlowRoundTripAndMasking(t *testing.T) {
 	if strings.Contains(string(raw), "SECRET") {
 		t.Errorf("a secret reached disk:\n%s", raw)
 	}
-	if saved.Redactions != 7 {
-		t.Errorf("Redactions = %d, want 7", saved.Redactions)
+	if saved.Redactions != 8 {
+		t.Errorf("Redactions = %d, want 8", saved.Redactions)
 	}
 	if !reflect.DeepEqual(in, sampleFlow()) {
 		t.Error("SaveFlow changed the caller's flow")
