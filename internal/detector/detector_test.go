@@ -99,6 +99,49 @@ func TestWorstRequestIsReportedOnce(t *testing.T) {
 	}
 }
 
+func TestPoolStarvation(t *testing.T) {
+	statement := func(request, op string, holds bool, waited int64) Call {
+		return Call{Event: store.Event{ID: request + op, LogicalRequestID: request, Seam: "pg", Operation: op, Status: "ok", WaitedMS: waited}, Conn: request, Holds: holds}
+	}
+	pay := calls("req_1 http POST /pay ok")[0]
+	pinned := []Call{statement("req_1", "BEGIN", true, 0), pay, statement("req_1", "COMMIT", false, 0), statement("req_2", "BEGIN", true, 640)}
+	res := Check(Input{Live: pinned, Rules: rules})
+	if len(res.Violations) != 1 || res.Violations[0].Type != PoolStarvation || res.Violations[0].LogicalRequestID != "req_2" || res.Starved != 1 {
+		t.Fatalf("got %+v", res)
+	}
+	if v := res.Violations[0]; !strings.Contains(v.Message, "waited 640 ms") || !strings.Contains(v.RecoveryHint, "POST /pay before the transaction") {
+		t.Errorf("message = %q, hint = %q", v.Message, v.RecoveryHint)
+	}
+
+	free := []Call{statement("req_1", "BEGIN", true, 0), statement("req_1", "COMMIT", false, 0), pay, statement("req_2", "BEGIN", true, 640)}
+	if v := Check(Input{Live: free, Rules: rules}).Violations; len(v) != 1 || strings.Contains(v[0].Message, "/pay") {
+		t.Errorf("a call made after COMMIT was blamed: %+v", v)
+	}
+	if v := Check(Input{Live: []Call{statement("req_1", "BEGIN", true, 500)}, Rules: rules}).Violations; len(v) != 0 {
+		t.Errorf("a wait at the limit was reported: %+v", v)
+	}
+	slow := statement("req_1", "SELECT report", false, 900)
+	usual := slow
+	usual.PauseMS = 800 // the app always works for that long before this one
+	if v := Check(Input{Recorded: []Call{usual}, Live: []Call{slow}, Rules: rules}).Violations; len(v) != 0 {
+		t.Errorf("the app's own pause was reported as waiting: %+v", v)
+	}
+}
+
+func TestInsertsThatDidNothingDontCount(t *testing.T) {
+	insert := calls("req_1 pg INSERT orders timeout", "req_1 pg INSERT orders ok")
+	if v := Check(Input{Live: insert, Rules: rules}).Violations; len(v) != 1 || !strings.Contains(v[0].RecoveryHint, "ON CONFLICT") {
+		t.Errorf("two rows: %+v", v)
+	}
+	insert[0].NoEffect = true // rolled back when the app gave up
+	if v := Check(Input{Live: insert, Rules: rules}).Violations; len(v) != 0 {
+		t.Errorf("one row: %+v", v)
+	}
+	if v := Check(Input{Live: calls("req_1 pg UPDATE carts ok", "req_1 pg UPDATE carts ok"), Rules: rules}).Violations; len(v) != 0 {
+		t.Errorf("a repeated UPDATE: %+v", v)
+	}
+}
+
 func TestRulesCanBeRelaxed(t *testing.T) {
 	live := calls("req_1 http POST /logs ok", "req_1 http POST /logs ok")
 	r := rules
