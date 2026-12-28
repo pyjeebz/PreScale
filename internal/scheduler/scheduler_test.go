@@ -23,6 +23,8 @@ type shop struct {
 	wait    bool
 	// orderTimeout is when to give up on an order and send it again.
 	orderTimeout time.Duration
+	// free skips the payment, so that all orders are made at once.
+	free bool
 }
 
 func (a shop) call(ctx context.Context, op string) Answer {
@@ -33,7 +35,10 @@ func (a shop) call(ctx context.Context, op string) Answer {
 }
 
 func (a shop) checkout(ctx context.Context, _ int) string {
-	ans := a.call(ctx, "POST /charges")
+	ans := Answer{}
+	if !a.free {
+		ans = a.call(ctx, "POST /charges")
+	}
 	for range a.retries {
 		if ans.Action != Reject429 {
 			break
@@ -144,7 +149,8 @@ func TestSameSeedSameEvents(t *testing.T) {
 		{"retry storm", Options{Seed: 4819, Limits: limits()}, shop{retries: 11}, 12, 100},
 		{"app sleeps before retrying", Options{Seed: 4819, Limits: limits()}, shop{retries: 2, wait: true}, 13, 10},
 		{"app gives up and retries", Options{Seed: 4819, Limits: limits(), Faults: timeout}, shop{orderTimeout: 250 * time.Millisecond}, 4, 10},
-		{"slow answers above capacity", Options{Seed: 4819, Limits: config.Limits{SlowAbove: 2, SlowStepMS: 10}}, shop{}, 5, 10},
+		{"slow answers above capacity", Options{Seed: 4819, Limits: config.Limits{SlowAbove: 2, SlowStepMS: 60}}, shop{}, 5, 10},
+		{"answers too slow for the app", Options{Seed: 4819, Limits: config.Limits{SlowAbove: 2, SlowStepMS: 100}}, shop{orderTimeout: 250 * time.Millisecond, free: true}, 6, 10},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -193,6 +199,20 @@ func TestTimeoutFaultRepeatsTheWork(t *testing.T) {
 	}
 	if rep.FaultsFired != 1 || rep.Disturbed != 0 {
 		t.Errorf("faults fired = %d, disturbed = %d; want 1 and 0", rep.FaultsFired, rep.Disturbed)
+	}
+}
+
+// The app gives up after 250 ms. Being a little over capacity must not set that off,
+// and being far over must.
+func TestLoadCausesTimeoutsOnlyWhenItShould(t *testing.T) {
+	patient := shop{orderTimeout: 250 * time.Millisecond, free: true}
+	busy := Options{Seed: 5, Limits: config.Limits{SlowAbove: 8, SlowStepMS: 20, MaxInFlight: 10, RetryAfterMS: 1000}}
+	if rep := run(t, busy, patient, 10); most(rep, "POST /orders", "timeout") != 0 || rep.Disturbed != 0 {
+		t.Errorf("10 copies: %d timeouts, disturbed %d; want none", most(rep, "POST /orders", "timeout"), rep.Disturbed)
+	}
+	swamped := Options{Seed: 5, Limits: config.Limits{SlowAbove: 8, SlowStepMS: 20}}
+	if rep := run(t, swamped, patient, 30); most(rep, "POST /orders", "timeout") == 0 || rep.Disturbed != 0 {
+		t.Errorf("30 copies: %d timeouts, disturbed %d; want some, and 0", most(rep, "POST /orders", "timeout"), rep.Disturbed)
 	}
 }
 
