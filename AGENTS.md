@@ -28,9 +28,17 @@ A fix can keep the app under a limit, so the limit never trips. That is a real p
 ## Two kinds of run
 
 - **`load-threshold`** (the default) injects nothing. Simulated services enforce real ceilings: one call more than `max_in_flight` gets a 429, and none before it does. The run sweeps up from 1 copy and reports the smallest number that fails.
-- **A named fault profile** (`--faults webhook-dup`) applies exact single faults, starting at 1 copy. Report the trigger as `fault(<type>)` and never blame concurrency.
+- **A named fault profile** applies exact single faults, with 1 copy unless `--at` says otherwise. Report the trigger as `fault(<type>)` and never blame concurrency. Built in: `webhook-dup`, `timeout`, `disconnect`, `rate-limit` and `server-error`. All but the first are tried on each recorded call in turn. `prescale.yaml` can add more.
 
 If something already breaks at 1, say 1.
+
+`--at 100x` means up to 100 copies at the same moment. The app is started fresh for every attempt, so nothing it remembers carries over.
+
+## Copies
+
+Copy 1 is the recorded request. In later copies, IDs such as `cart_id` get a number on the end, so they are different customers. The same IDs tell PreScale which copy made a call. Set `amplify.vary` to choose the fields. If the app rejects made-up IDs, all copies are sent the same.
+
+A route that needs a login gets it from `target.replay_headers`, filled in from an environment variable and never saved.
 
 ## Rules
 
@@ -52,13 +60,15 @@ cmd/prescale/                  commands, flags and exit codes
 internal/config/               prescale.yaml
 internal/redact/               secret masking
 internal/store/                .prescale/ files and their schema
+internal/runner/               starts the app, sweeps upward, judges the result
+internal/detector/             duplicates, retry storms and runaway agents
 internal/scheduler/            decides when each call is answered, and how
 internal/seam/http/            the proxy: records calls, then answers them from the recording
 internal/seam/llm/             AI provider errors and tool calls
 examples/buggy-checkout-agent/ the example app with three planted bugs
 ```
 
-Coming: `internal/detector`, `internal/mcp`, `internal/seam/pg`, `docs/llms.txt`.
+Coming: `internal/mcp`, `internal/seam/pg`, `docs/llms.txt`.
 
 ## How the order stays the same
 
@@ -70,6 +80,10 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 - On macOS, Go apps ignore `SSL_CERT_FILE`, so their HTTPS calls fail while recording.
 - Node needs 22.21 or later for its `fetch` to use the proxy.
 - WebSockets, HTTP/2-only services and gRPC aren't supported.
+- A webhook with a signature is turned away, because the signature is masked and the copies differ. Switch the check off in test mode.
+- Secrets in a request's body are masked, so a login route itself can't be replayed.
+- PreScale refuses a database address outside this machine or network, and replaces paid services' keys. It only looks at environment variables, not at a `.env` file the app reads by itself.
+- A local database keeps what replays write to it. Set `target.reset_cmd`.
 - An app that waits a random time before a retry can still act in a different order.
 
 ## Build order
@@ -79,7 +93,7 @@ Do these in order. Don't start one until the one before it passes.
 - [x] 1. Scaffold, redaction, store and settings
 - [x] 2. Example app
 - [x] 3. Scheduler, HTTP seam and LLM seam
-- [ ] 4. `record`, `amplify` and `replay`, with the duplicate, retry and agent-loop detectors
+- [x] 4. `record`, `amplify` and `replay`, with the duplicate, retry and agent-loop detectors
 - [ ] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types
 - [ ] 6. MCP server, README and `docs/llms.txt`
 - [ ] 7. Postgres seam and GitHub Action
