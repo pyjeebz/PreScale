@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,7 +14,7 @@ import (
 
 func runIn(dir string, args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	a := &app{dir: dir, stdout: &out, stderr: &errOut}
+	a := &app{ctx: context.Background(), dir: dir, stdout: &out, stderr: &errOut}
 	code = a.run(args)
 	return code, out.String(), errOut.String()
 }
@@ -56,12 +57,13 @@ func TestExitCodesAndMessages(t *testing.T) {
 		{"record, nothing after --", empty, []string{"record", "--"}, 2, "no command to run"},
 		{"record bad port", empty, []string{"record", "--port", "99999", "--", "./app"}, 2, "port 99999"},
 		{"record unsafe name", empty, []string{"record", "--flow", "../x", "--", "./app"}, 2, "isn't valid"},
-		{"record leaves the app's flags alone", empty, []string{"record", "--", "./app", "--nope"}, 2, "isn't built"},
+		{"record can't start the app", empty, []string{"record", "--port", "1", "--", "./no-such-app", "--nope"}, 3, "can't start the app"},
 
 		{"amplify without a flow", empty, []string{"amplify"}, 2, "no recorded flows yet"},
 		{"amplify bad --at", oneFlow, []string{"amplify", "--at", "0x"}, 2, "isn't between 1x and 1000x"},
 		{"amplify bad seed", oneFlow, []string{"amplify", "--seed", "-1"}, 2, "whole number"},
-		{"amplify picks the only flow", oneFlow, []string{"amplify", "--at", "100x"}, 2, "isn't built"},
+		{"amplify picks the only flow", oneFlow, []string{"amplify", "--at", "100x"}, 2, "doesn't say how to start the app"},
+		{"amplify unknown faults", oneFlow, []string{"amplify", "--faults", "gremlins"}, 2, "load-threshold, disconnect, rate-limit, server-error, timeout, webhook-dup"},
 		{"amplify asks which flow", twoFlows, []string{"amplify"}, 2, "checkout, refund"},
 		{"amplify wrong flow", twoFlows, []string{"amplify", "--flow", "nope"}, 2, `no recorded flow named "nope"`},
 		{"amplify bad config", badConfig, []string{"amplify"}, 2, "field flwo not found"},
@@ -108,8 +110,8 @@ func TestErrorsAsJSON(t *testing.T) {
 }
 
 func TestJSONFlagBelongsToWhoeverOwnsIt(t *testing.T) {
-	_, stdout, stderr := runIn(t.TempDir(), "record", "--", "./app", "--json")
-	if stdout != "" || !strings.HasPrefix(stderr, "prescale: ") {
+	_, stdout, stderr := runIn(t.TempDir(), "record", "--port", "1", "--", "./app", "--json")
+	if stdout != "" || !strings.Contains(stderr, "prescale: ") {
 		t.Errorf("the app's --json changed our output\nstdout: %s\nstderr: %s", stdout, stderr)
 	}
 }
