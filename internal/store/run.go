@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/pyjeebz/prescale/internal/config"
 	"github.com/pyjeebz/prescale/internal/redact"
 )
 
@@ -15,6 +16,15 @@ const (
 	StatusPass         Status = "pass"
 	StatusFail         Status = "fail"
 	StatusInconclusive Status = "inconclusive"
+)
+
+// Reasons for a result that isn't simply a pass or a failure.
+const (
+	ReasonLimitNotReached   = "limit_not_reached"   // a real pass: no ceiling was hit
+	ReasonSeamUnmatched     = "seam_unmatched"      // the app made a call that wasn't recorded
+	ReasonEarlyError        = "early_error"         // the app replied with an error before any call
+	ReasonFaultNotTriggered = "fault_not_triggered" // the fault's call was never made
+	ReasonMachineTooSlow    = "machine_too_slow"    // the app's timeouts fired because of the machine
 )
 
 // MaxSeed is the largest seed. Bigger integers lose precision in JavaScript, and
@@ -38,21 +48,26 @@ type Run struct {
 
 // RunConfig is what the run was asked to do. BreakingConcurrency is the smallest
 // number of simultaneous copies that fails, or 0 if none did.
+//
+// Limits, Faults and IdenticalCopies are kept so that a replay does the same thing
+// even after prescale.yaml has changed.
 type RunConfig struct {
-	Multiplier          int    `json:"multiplier"`
-	BreakingConcurrency int    `json:"breaking_concurrency"`
-	FaultProfile        string `json:"fault_profile"`
+	Multiplier          int            `json:"multiplier"`
+	BreakingConcurrency int            `json:"breaking_concurrency"`
+	FaultProfile        string         `json:"fault_profile"`
+	Limits              config.Limits  `json:"limits"`
+	Faults              []config.Fault `json:"faults"`
+	IdenticalCopies     bool           `json:"identical_copies"`
 }
 
 // Outcome says what caused the result, so that a lucky pass can't look like a fix.
 type Outcome struct {
 	// MinFailingConcurrency always equals RunConfig.BreakingConcurrency.
 	MinFailingConcurrency int `json:"min_failing_concurrency"`
-	// Trigger is "load" when going over a limit caused the failure, or
-	// "fault(<type>)" when an injected fault did.
+	// Trigger is "load" when having several copies caused the failure, "fault(<type>)"
+	// when an injected fault did, or "none" when it happens all by itself.
 	Trigger string `json:"trigger"`
-	// Reason explains a pass or an inconclusive run: "limit_not_reached",
-	// "seam_unmatched" or "early_error".
+	// Reason explains a pass or an inconclusive run. See the Reason constants.
 	Reason       string `json:"reason"`
 	SeamReached  bool   `json:"seam_reached"`
 	LimitTripped bool   `json:"limit_tripped"`
@@ -95,6 +110,8 @@ type Event struct {
 	Status           string `json:"status"`
 	// PayloadHash is taken after masking, so it can't be used to guess a secret.
 	PayloadHash string `json:"payload_hash"`
+	// IdempotencyKey is the key the app sent, if any. Repeats with one key are safe.
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 // validate refuses results that would be vague or misleading to act on.
@@ -158,5 +175,6 @@ func (r Run) scrubbed(red *redact.Redactor) Run {
 		events[i] = e
 	}
 	r.Violations, r.Events = violations, events
+	r.Config.Faults = append([]config.Fault{}, r.Config.Faults...)
 	return r
 }
