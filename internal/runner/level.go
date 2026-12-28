@@ -1,0 +1,384 @@
+package runner
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pyjeebz/prescale/internal/config"
+	"github.com/pyjeebz/prescale/internal/detector"
+	"github.com/pyjeebz/prescale/internal/redact"
+	"github.com/pyjeebz/prescale/internal/scheduler"
+	httpseam "github.com/pyjeebz/prescale/internal/seam/http"
+	"github.com/pyjeebz/prescale/internal/store"
+)
+
+// bench is what stays the same between levels: the recording, the proxy that plays it
+// and the app's environment.
+type bench struct {
+	flow     store.Flow
+	command  []string
+	player   *httpseam.Player
+	recorded []detector.Call
+	copies   *httpseam.Copies
+	headers  map[string]string
+	proxy    *httpseam.Proxy
+	env      []string
+	tmp      string
+}
+
+func (r *Runner) newBench(flow store.Flow) (b *bench, err error) {
+	b = &bench{flow: flow}
+	defer func() {
+		if err != nil {
+			b.close()
+		}
+	}()
+	if b.command, err = r.command(flow); err != nil {
+		return b, err
+	}
+	if b.headers, err = r.replayHeaders(); err != nil {
+		return b, err
+	}
+	if err = checkDatabases(os.Environ()); err != nil {
+		return b, err
+	}
+	names := r.Config.Amplify.Vary
+	if names == nil {
+		names = httpseam.UsualNames
+	}
+	b.copies = httpseam.NewCopies(flow, names)
+	if b.player, err = httpseam.NewPlayer(flow, r.Redactor, r.Config.Seams.LLMUpstreamMatch); err != nil {
+		return b, err
+	}
+	calls, err := b.player.Recorded()
+	if err != nil {
+		return b, err
+	}
+	for i, c := range calls {
+		e := store.Event{
+			ID: fmt.Sprintf("rec_%03d", i+1), LogicalRequestID: "recorded",
+			Seam: c.Seam, Operation: c.Operation, PayloadHash: c.Payload, Status: "ok",
+		}
+		b.recorded = append(b.recorded, observed(e, c.Detail))
+	}
+	b.proxy, b.env, b.tmp, err = r.openProxy("127.0.0.1:0", nil, b.player)
+	b.env = safeEnv(b.env)
+	return b, err
+}
+
+// openProxy starts a proxy and returns it with the environment that sends an app's
+// calls to it.
+func (r *Runner) openProxy(addr string, in, out http.Handler) (*httpseam.Proxy, []string, string, error) {
+	ca, err := httpseam.NewCA()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	tmp, err := os.MkdirTemp("", "prescale-")
+	if err != nil {
+		return nil, nil, "", err
+	}
+	bundle, err := ca.WriteBundle(tmp)
+	if err != nil {
+		return nil, nil, tmp, err
+	}
+	p, err := httpseam.Listen(addr, ca, in, out)
+	if err != nil {
+		return nil, nil, tmp, envErr("set seams.http_proxy_port in prescale.yaml to a free port", "can't open PreScale's port: %v", err)
+	}
+	return p, append(os.Environ(), httpseam.Env(p.URL(), bundle)...), tmp, nil
+}
+
+func (b *bench) close() {
+	if b.proxy != nil {
+		b.proxy.Close()
+	}
+	if b.tmp != "" {
+		os.RemoveAll(b.tmp)
+	}
+}
+
+func observed(e store.Event, detail any) detector.Call {
+	c := detector.Call{Event: e}
+	if d, ok := detail.(*httpseam.Detail); ok {
+		c.Shape, c.Tools = d.Shape, d.Tools
+	}
+	return c
+}
+
+// plan is everything that decides a schedule, apart from the number of copies.
+type plan struct {
+	seed      int64
+	limits    config.Limits
+	faults    []config.Fault
+	identical bool // send every copy with the recorded IDs
+}
+
+// with describes a run of the plan, such as "1 copy, timeout POST /v1/orders".
+func (p plan) with(copies int) string {
+	text := copiesText(copies)
+	if len(p.faults) > 0 {
+		text += strings.TrimRight(", "+p.faults[0].Type+" "+p.faults[0].Match, " ")
+	}
+	return text
+}
+
+// level is the result of running a plan with some number of copies.
+type level struct {
+	plan   plan
+	copies int
+	status store.Status
+	reason string
+	report scheduler.Report
+	found  detector.Result
+}
+
+// slowRetries is how often a level is tried again when the machine got in the way.
+const slowRetries = 3
+
+// level starts the app fresh, sends it n copies at once and judges the result.
+func (r *Runner) level(ctx context.Context, b *bench, p plan, n int) (level, error) {
+	for try := 1; ; try++ {
+		rep, err := r.attempt(ctx, b, p, n)
+		if err != nil {
+			return level{}, err
+		}
+		l := r.judge(b, p, n, rep)
+		if l.reason != store.ReasonMachineTooSlow || try > slowRetries {
+			return l, nil
+		}
+	}
+}
+
+func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (scheduler.Report, error) {
+	copies := b.copies
+	if p.identical {
+		copies = nil
+	}
+	// The app starts from scratch each time, so that nothing it remembers from one level
+	// changes the next, and a replay meets the same app.
+	if err := b.player.Use(nil, nil); err != nil {
+		return scheduler.Report{}, err
+	}
+	if err := r.reset(ctx); err != nil {
+		return scheduler.Report{}, err
+	}
+	app, err := r.startApp(ctx, b.command, b.flow.Target.Port, b.env, nil)
+	if err != nil {
+		return scheduler.Report{}, err
+	}
+	defer app.stop()
+
+	s := scheduler.New(scheduler.Options{Seed: p.seed, Limits: p.limits, Faults: p.faults, Parallel: b.flow.Parallel})
+	if err := b.player.Use(s, copies); err != nil {
+		return scheduler.Report{}, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { // don't wait for replies from an app that has gone
+		select {
+		case <-app.exited:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	trigger := b.flow.Trigger.Request
+	rep, err := s.Run(ctx, operation(trigger), n, func(ctx context.Context, request int) string {
+		return b.send(ctx, copies, request)
+	})
+	if !app.running() {
+		err := r.crashed(app, fmt.Sprintf("the app crashed with %s, seed %d", p.with(n), p.seed))
+		if e := (*Error)(nil); errors.As(err, &e) && len(p.faults) > 0 {
+			e.Hint = "handle a failure of " + cmp.Or(p.faults[0].Match, "that call") + " in the app, so that one bad answer can't take it down"
+		}
+		return rep, err
+	}
+	if err != nil && ctx.Err() == nil {
+		return rep, envErr("", "%v%s", err, r.lastOutput(app))
+	}
+	return rep, err
+}
+
+// send delivers one copy of the recorded request and returns the reply's status.
+func (b *bench) send(ctx context.Context, copies *httpseam.Copies, request int) string {
+	t := b.flow.Trigger.Request
+	target, err := url.Parse(copies.Personalize(t.URL, request))
+	if err != nil {
+		return "error"
+	}
+	target.Scheme, target.Host = "http", "127.0.0.1:"+strconv.Itoa(b.flow.Target.Port)
+	req, err := http.NewRequestWithContext(ctx, t.Method, target.String(), strings.NewReader(copies.Personalize(string(t.Body), request)))
+	if err != nil {
+		return "error"
+	}
+	for name, values := range t.Header {
+		for _, v := range values {
+			if v != redact.Mask {
+				req.Header.Add(name, copies.Personalize(v, request))
+			}
+		}
+	}
+	for name, v := range b.headers {
+		req.Header.Set(name, v)
+	}
+	req.Header.Set("Traceparent", httpseam.TraceParent(request))
+	resp, err := direct.Do(req)
+	if err != nil {
+		return "error"
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return "error"
+	}
+	return strconv.Itoa(resp.StatusCode)
+}
+
+// judge decides between pass, fail and inconclusive. A run only passes when it reached
+// the code under test and nothing kept it from being a fair test.
+func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
+	l := level{plan: p, copies: n, report: rep}
+	deliveries := 1
+	if slices.ContainsFunc(p.faults, func(f config.Fault) bool { return f.Type == "duplicate_webhook" }) {
+		deliveries = 2
+	}
+	var live []detector.Call
+	for i, e := range rep.Events {
+		if e.Direction == "outbound" {
+			live = append(live, observed(e, rep.Details[i]))
+		}
+	}
+	l.found = detector.Check(detector.Input{Recorded: b.recorded, Live: live, Deliveries: deliveries, Rules: r.Config.Invariants})
+
+	inconclusive := func(reason string) level {
+		l.status, l.reason, l.found.Violations = store.StatusInconclusive, reason, nil
+		return l
+	}
+	switch {
+	case rep.Disturbed > 0:
+		return inconclusive(store.ReasonMachineTooSlow)
+	case len(l.found.Violations) > 0:
+		l.status = store.StatusFail
+		return l
+	case b.turnedAway(rep):
+		return inconclusive(store.ReasonEarlyError)
+	case rep.Unmatched > 0 || !rep.SeamReached:
+		return inconclusive(store.ReasonSeamUnmatched)
+	case len(p.faults) > 0 && rep.FaultsFired == 0:
+		return inconclusive(store.ReasonFaultNotTriggered)
+	}
+	l.status = store.StatusPass
+	if len(p.faults) == 0 && !rep.LimitTripped {
+		l.reason = store.ReasonLimitNotReached
+	}
+	return l
+}
+
+// turnedAway reports whether some request got an error before the app made any call,
+// such as a 401. Saying "too busy" is different: that can be the right thing to do.
+func (b *bench) turnedAway(rep scheduler.Report) bool {
+	called := map[string]bool{}
+	for _, e := range rep.Events {
+		called[e.LogicalRequestID] = called[e.LogicalRequestID] || e.Direction == "outbound"
+	}
+	normal := strconv.Itoa(b.flow.Trigger.Response.Status)
+	for _, e := range rep.Events {
+		busy := e.Status == "429" || e.Status == "503"
+		if e.Direction == "inbound" && !called[e.LogicalRequestID] && e.Status != normal && !busy {
+			return true
+		}
+	}
+	return false
+}
+
+// patienceNote points out a call the app never gave up on.
+func patienceNote(l level) string {
+	for _, e := range l.report.Events {
+		if e.InjectedFault == "timeout" && e.Status == "ok" {
+			return fmt.Sprintf("The app waited %d seconds for %s and never gave up. It may have no timeout.", e.DurationMS/1000, e.Operation)
+		}
+	}
+	return ""
+}
+
+// errorNote counts the users who got an error in a run that broke no rule.
+func (b *bench) errorNote(l level) string {
+	if l.status != store.StatusPass || b.flow.Trigger.Response.Status >= 500 {
+		return ""
+	}
+	failed, all := 0, 0
+	for _, e := range l.report.Events {
+		if e.Direction != "inbound" {
+			continue
+		}
+		all++
+		if e.Status == "error" || strings.HasPrefix(e.Status, "5") {
+			failed++
+		}
+	}
+	if failed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d of %d requests got an error reply. No rule covers that, but your users would see it.", failed, all)
+}
+
+func operation(req store.Request) string {
+	path := req.URL
+	if u, err := url.Parse(req.URL); err == nil {
+		path = u.EscapedPath()
+	}
+	return req.Method + " " + path
+}
+
+func operations(flow store.Flow) []string {
+	var out []string
+	for _, c := range flow.Calls {
+		out = append(out, operation(c.Request))
+	}
+	return out
+}
+
+// report turns a level into the run that is shown and saved.
+func (r *Runner) report(flow store.Flow, l level, seed int64, most int, profile string, took time.Duration) store.Run {
+	run := store.Run{
+		PrescaleVersion: r.Version, FlowName: flow.Name, Seed: seed, Status: l.status,
+		Config: store.RunConfig{
+			Multiplier: most, FaultProfile: profile,
+			Limits: l.plan.limits, Faults: l.plan.faults, IdenticalCopies: l.plan.identical,
+		},
+		Outcome: store.Outcome{
+			Reason: l.reason, SeamReached: l.report.SeamReached,
+			LimitTripped: l.report.LimitTripped, PeakInFlight: l.report.PeakInFlight,
+		},
+		DurationMS: took.Milliseconds(),
+		Summary: store.Summary{
+			TotalLogicalRequests: l.copies, MaxRetryFactor: l.found.MaxRetryFactor, DuplicateSideEffects: l.found.Duplicates,
+		},
+		Violations: l.found.Violations, Events: l.report.Events,
+	}
+	for _, e := range l.report.Events {
+		if e.Direction == "outbound" {
+			run.Summary.TotalSeamCalls++
+		}
+	}
+	if l.status == store.StatusFail {
+		run.Config.BreakingConcurrency, run.Outcome.MinFailingConcurrency = l.copies, l.copies
+		switch {
+		case len(l.plan.faults) > 0:
+			run.Outcome.Trigger = "fault(" + l.plan.faults[0].Type + ")"
+		case l.copies == 1 && !l.report.LimitTripped:
+			run.Outcome.Trigger = "none" // it breaks with nothing going wrong
+		default:
+			run.Outcome.Trigger = "load"
+		}
+	}
+	return run
+}
