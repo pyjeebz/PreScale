@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,9 +23,14 @@ type Flow struct {
 	Name            string     `json:"name"`
 	RecordedAt      time.Time  `json:"recorded_at"`
 	Target          FlowTarget `json:"target"`
-	Trigger         Exchange   `json:"trigger"`
-	Calls           []Call     `json:"calls"`
-	Redactions      int        `json:"redactions"`
+	// Startup holds calls the app made before the request arrived, such as fetching
+	// settings. The app needs the same answers to start again.
+	Startup []Call   `json:"startup,omitempty"`
+	Trigger Exchange `json:"trigger"`
+	Calls   []Call   `json:"calls"`
+	// Parallel is true when the app made a call while another was in progress.
+	Parallel   bool `json:"parallel"`
+	Redactions int  `json:"redactions"`
 }
 
 // FlowTarget says how the app was started. The environment is never saved.
@@ -105,13 +111,19 @@ func (f Flow) scrubbed(r *redact.Redactor) Flow {
 	f.Trigger, n = f.Trigger.scrubbed(r)
 	total += n
 
-	calls := make([]Call, len(f.Calls))
-	for i, c := range f.Calls {
-		c.Exchange, n = c.Exchange.scrubbed(r)
-		total += n
-		calls[i] = c
+	scrub := func(in []Call) []Call {
+		out := make([]Call, len(in))
+		for i, c := range in {
+			c.Exchange, n = c.Exchange.scrubbed(r)
+			total += n
+			out[i] = c
+		}
+		return out
 	}
-	f.Calls = calls
+	f.Calls = scrub(f.Calls)
+	if len(f.Startup) > 0 {
+		f.Startup = scrub(f.Startup)
+	}
 	f.Redactions += total
 	return f
 }
@@ -144,7 +156,7 @@ func (f *Flow) validate() error {
 		check("inbound request", f.Trigger.Request.Header),
 		check("inbound response", f.Trigger.Response.Header),
 	}
-	for _, c := range f.Calls {
+	for _, c := range slices.Concat(f.Startup, f.Calls) {
 		where := fmt.Sprintf("call %d", c.Seq)
 		errs = append(errs, check(where+" request", c.Request.Header), check(where+" response", c.Response.Header))
 	}
