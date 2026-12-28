@@ -1,0 +1,172 @@
+package redact
+
+import (
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// Built at run time so secret scanners don't flag this file.
+var (
+	stripeKey = "sk" + "_live_" + strings.Repeat("a1B2", 6)
+	jwt       = "eyJ" + strings.Repeat("a", 12) + "." + strings.Repeat("b", 12) + "." + strings.Repeat("c", 12)
+	awsKey    = "AKIA" + strings.Repeat("Q", 16)
+)
+
+func TestHeader(t *testing.T) {
+	r := New("X-Tenant-Pin")
+	in := http.Header{
+		"Authorization":        {"Bearer abc"},
+		"X-Api-Key":            {"k1"},
+		"Stripe-Signature":     {"t=1,v1=abc"},
+		"X-Hub-Signature-256":  {"sha256=abc"},
+		"Cookie":               {"session=1"},
+		"Set-Cookie":           {"a=1", "b=2"},
+		"X-Tenant-Pin":         {"1234"},
+		"Referer":              {"https://a.test/?token=abc&page=2"},
+		"Idempotency-Key":      {"order-1"},
+		"X-Ratelimit-Tokens":   {"5000"},
+		"Retry-After":          {"2"},
+		"Content-Type":         {"application/json"},
+		"X-Goog-Api-Key-Empty": {""},
+	}
+	got, n := r.Header(in)
+	want := http.Header{
+		"Authorization":        {Mask},
+		"X-Api-Key":            {Mask},
+		"Stripe-Signature":     {Mask},
+		"X-Hub-Signature-256":  {Mask},
+		"Cookie":               {Mask},
+		"Set-Cookie":           {Mask, Mask},
+		"X-Tenant-Pin":         {Mask},
+		"Referer":              {"https://a.test/?token=" + Mask + "&page=2"},
+		"Idempotency-Key":      {"order-1"},
+		"X-Ratelimit-Tokens":   {"5000"},
+		"Retry-After":          {"2"},
+		"Content-Type":         {"application/json"},
+		"X-Goog-Api-Key-Empty": {""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Header:\n got %v\nwant %v", got, want)
+	}
+	if n != 9 {
+		t.Errorf("masked %d values, want 9", n)
+	}
+	if in.Get("Authorization") != "Bearer abc" {
+		t.Error("Header changed its input")
+	}
+}
+
+func TestBody(t *testing.T) {
+	const jsonType, formType = "application/json", "application/x-www-form-urlencoded"
+	tests := []struct {
+		name, contentType, in, want string
+		n                           int
+	}{
+		{
+			"named fields at any depth", jsonType,
+			`{"user":{"password":"p","apiKey":"k","name":"Ada"},"list":[{"client_secret":"s"}]}`,
+			`{"user":{"password":"[REDACTED]","apiKey":"[REDACTED]","name":"Ada"},"list":[{"client_secret":"[REDACTED]"}]}`, 3,
+		},
+		{
+			"whole objects and numbers under a secret name", jsonType,
+			`{"token":{"id":1},"secret":[1,2],"password":123}`,
+			`{"token":"[REDACTED]","secret":"[REDACTED]","password":"[REDACTED]"}`, 3,
+		},
+		{
+			"empty values stay", jsonType,
+			`{"token":null,"password":"","secret":false}`, `{"token":null,"password":"","secret":false}`, 0,
+		},
+		{
+			"key order and exact numbers survive", jsonType,
+			`{"z":12345678901234567890,"a":1.10,"token":"x","html":"<b>&"}`,
+			`{"z":12345678901234567890,"a":1.10,"token":"[REDACTED]","html":"<b>&"}`, 1,
+		},
+		{
+			"token counts and page cursors stay", jsonType,
+			`{ "max_tokens": 10, "usage": {"input_tokens": 5}, "nextPageToken": "c2" }`,
+			`{ "max_tokens": 10, "usage": {"input_tokens": 5}, "nextPageToken": "c2" }`, 0,
+		},
+		{
+			"JSON inside a string, as in tool-call arguments", jsonType,
+			`{"arguments":"{\"password\":\"p\",\"city\":\"Lagos\"}"}`,
+			`{"arguments":"{\"password\":\"[REDACTED]\",\"city\":\"Lagos\"}"}`, 1,
+		},
+		{
+			"secret-looking values under any name", jsonType,
+			`{"note":"use ` + stripeKey + ` or ` + jwt + `","id":"` + awsKey + `"}`,
+			`{"note":"use [REDACTED] or [REDACTED]","id":"[REDACTED]"}`, 3,
+		},
+		{
+			"form fields", formType,
+			"amount=100&card%5Bnumber%5D=4242&user%5Bpassword%5D=p&note=a+b",
+			"amount=100&card%5Bnumber%5D=%5BREDACTED%5D&user%5Bpassword%5D=%5BREDACTED%5D&note=a+b", 2,
+		},
+		{
+			"server-sent events", "text/event-stream",
+			"event: x\r\ndata: {\"token\":\"t\",\"n\":1}\r\n\r\ndata: [DONE]\n\n",
+			"event: x\r\ndata: {\"token\":\"[REDACTED]\",\"n\":1}\r\n\r\ndata: [DONE]\n\n", 1,
+		},
+		{
+			"cut-off JSON", jsonType,
+			`{"api_key": "k", "name": "Ad`, `{"api_key": "[REDACTED]", "name": "Ad`, 1,
+		},
+		{
+			"private key across lines", "text/plain",
+			"key:\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nend",
+			"key:\n[REDACTED]\nend", 1,
+		},
+		{"binary is untouched", "image/png", "\xff\xfe\x00token=abc", "\xff\xfe\x00token=abc", 0},
+		{"ordinary prose", "text/plain", "The bearer of this note has a basic secret.", "The bearer of this note has a basic secret.", 0},
+	}
+	r := New()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, n := r.Body(tt.contentType, []byte(tt.in))
+			if string(got) != tt.want || n != tt.n {
+				t.Errorf("Body:\n got %s (%d)\nwant %s (%d)", got, n, tt.want, tt.n)
+			}
+			// Redacting twice must change nothing more.
+			again, n := r.Body(tt.contentType, got)
+			if string(again) != string(got) || n != 0 {
+				t.Errorf("second pass changed the body to %s (%d)", again, n)
+			}
+		})
+	}
+}
+
+func TestText(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://api.test/v1?key=1&api_key=abc":        "https://api.test/v1?key=1&api_key=" + Mask,
+		"postgres://app:hunter2@localhost:5432/db":     "postgres://app:" + Mask + "@localhost:5432/db",
+		"Bearer abcdefghijklmnopqrstuvwxyz":            "Bearer " + Mask,
+		"http://127.0.0.1:8080/checkout?cart=c1&qty=2": "http://127.0.0.1:8080/checkout?cart=c1&qty=2",
+	} {
+		if got, _ := New().Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestArgs(t *testing.T) {
+	in := []string{"./app", "--port", "8080", "--api-key", "abc", "--token=xyz", "DB_PASSWORD=p", "--secret", "--verbose"}
+	want := []string{"./app", "--port", "8080", "--api-key", Mask, "--token=" + Mask, "DB_PASSWORD=" + Mask, "--secret", "--verbose"}
+	got, n := New().Args(in)
+	if !reflect.DeepEqual(got, want) || n != 3 {
+		t.Errorf("Args = %q (%d), want %q (3)", got, n, want)
+	}
+}
+
+func FuzzBody(f *testing.F) {
+	f.Add("application/json", `{"password":"p","a":[1,{"b":"c"}]}`)
+	f.Add("text/event-stream", "data: {\"token\":\"t\"}\n\n")
+	f.Add("application/x-www-form-urlencoded", "token=a&b=%zz")
+	r := New()
+	f.Fuzz(func(t *testing.T, contentType, body string) {
+		once, n := r.Body(contentType, []byte(body))
+		if n == 0 && string(once) != body {
+			t.Fatalf("reported no change but turned %q into %q", body, once)
+		}
+	})
+}
