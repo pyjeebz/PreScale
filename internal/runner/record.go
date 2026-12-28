@@ -1,0 +1,129 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pyjeebz/prescale/internal/redact"
+	httpseam "github.com/pyjeebz/prescale/internal/seam/http"
+	"github.com/pyjeebz/prescale/internal/store"
+)
+
+// RecordOptions are the choices for Record.
+type RecordOptions struct {
+	Name    string // empty takes the name from the request's path
+	Command []string
+	Port    int // where the app listens
+}
+
+// Recorded is the outcome of Record.
+type Recorded struct {
+	Flow  store.Flow
+	Path  string
+	Notes []string
+}
+
+// Record runs the app, waits for one request to come in through PreScale's port, and
+// saves it with the calls it caused.
+func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) {
+	if r.Config.Seams.HTTPProxyPort == o.Port {
+		return Recorded{}, usageErr("change seams.http_proxy_port in prescale.yaml", "the app and PreScale can't both use port %d", o.Port)
+	}
+	app := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(o.Port)}
+	rec := httpseam.NewRecorder(app, r.Config.Target.Healthcheck, r.Config.Seams.LLMUpstreamMatch)
+	proxy, env, tmp, err := r.openProxy("127.0.0.1:"+strconv.Itoa(r.Config.Seams.HTTPProxyPort), rec.Inbound(), rec.Outbound())
+	defer os.RemoveAll(tmp)
+	if err != nil {
+		return Recorded{}, err
+	}
+	defer proxy.Close()
+	p, err := r.startApp(ctx, o.Command, o.Port, env, r.AppOutput)
+	if err != nil {
+		return Recorded{}, err
+	}
+	defer p.stop()
+	r.say("the app is ready")
+	r.say("now send one normal request to %s instead of port %d", proxy.URL(), o.Port)
+
+	waiting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-p.exited:
+			cancel()
+		case <-waiting.Done():
+		}
+	}()
+	got, err := rec.Wait(waiting)
+	switch {
+	case !p.running():
+		return Recorded{}, r.crashed(p, "the app stopped while recording")
+	case errors.Is(err, context.Canceled):
+		return Recorded{}, err
+	case err != nil:
+		return Recorded{}, envErr("", "the recording isn't usable: %v", err)
+	}
+	if s := got.Trigger.Response.Status; s >= 400 {
+		return Recorded{}, usageErr("record a request that works", "the app replied %d, so nothing was saved", s)
+	}
+
+	name := o.Name
+	if name == "" {
+		name = nameFor(got.Trigger.Request.URL)
+	}
+	path, flow, err := r.Store.SaveFlow(store.Flow{
+		PrescaleVersion: r.Version, Name: name, RecordedAt: time.Now().UTC().Truncate(time.Second),
+		Target:  store.FlowTarget{Command: o.Command, Port: o.Port},
+		Startup: got.Startup, Trigger: got.Trigger, Calls: got.Calls, Parallel: got.Parallel,
+	})
+	if err != nil {
+		return Recorded{}, envErr("", "can't save the flow: %v", err)
+	}
+	return Recorded{Flow: flow, Path: path, Notes: r.recordNotes(flow)}, nil
+}
+
+func (r *Runner) recordNotes(flow store.Flow) []string {
+	var notes []string
+	if len(flow.Calls) == 0 {
+		notes = append(notes, "No outside calls were seen, so there is nothing to test. Go apps don't send calls to localhost through a proxy; use a name ending in .localhost. Node needs version 22.21 or later.")
+	}
+	for name, values := range flow.Trigger.Request.Header {
+		if len(values) > 0 && values[0] == redact.Mask && !r.hasReplayHeader(name) {
+			notes = append(notes, "The "+name+" header was masked. If the route needs it, set target.replay_headers in prescale.yaml.")
+		}
+	}
+	return notes
+}
+
+func (r *Runner) hasReplayHeader(name string) bool {
+	for n := range r.Config.Target.ReplayHeaders {
+		if strings.EqualFold(n, name) {
+			return true
+		}
+	}
+	return false
+}
+
+var notInName = regexp.MustCompile(`[^A-Za-z0-9]+`)
+
+// nameFor makes a flow name from a path: "/api/v1/checkout" becomes "api-v1-checkout".
+func nameFor(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "flow"
+	}
+	name := strings.Trim(notInName.ReplaceAllString(u.Path, "-"), "-")
+	if len(name) > 64 {
+		name = strings.Trim(name[:64], "-")
+	}
+	if name == "" {
+		return "root"
+	}
+	return name
+}
