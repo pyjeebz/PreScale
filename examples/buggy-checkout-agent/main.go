@@ -17,12 +17,17 @@ func main() {
 	fakeAddr := flag.String("fake-addr", "127.0.0.1:9099", "address for the pretend payment, order, stock and AI services")
 	flag.Parse()
 
-	fakeURL := "http://" + *fakeAddr
+	_, port, err := net.SplitHostPort(*fakeAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Each service has a name of its own, as real ones do. Names ending in .localhost
+	// always mean this machine.
 	urls := Upstreams{
-		Payments:  envOr("PAYMENTS_URL", fakeURL),
-		Orders:    envOr("ORDERS_URL", fakeURL),
-		Inventory: envOr("INVENTORY_URL", fakeURL),
-		LLM:       envOr("LLM_URL", fakeURL),
+		Payments:  envOr("PAYMENTS_URL", "http://payments.localhost:"+port),
+		Orders:    envOr("ORDERS_URL", "http://orders.localhost:"+port),
+		Inventory: envOr("INVENTORY_URL", "http://inventory.localhost:"+port),
+		LLM:       envOr("LLM_URL", "http://llm.localhost:"+port),
 	}
 
 	fake, err := net.Listen("tcp", *fakeAddr)
@@ -35,7 +40,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("shop on http://%s, pretend services on %s", *addr, fakeURL)
+	log.Printf("shop on http://%s, pretend services on http://%s", *addr, *fakeAddr)
 	log.Fatal(serve(shop, NewShop(urls)))
 }
 
