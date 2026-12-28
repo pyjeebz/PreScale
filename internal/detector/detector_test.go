@@ -1,0 +1,114 @@
+package detector
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/pyjeebz/prescale/internal/config"
+	"github.com/pyjeebz/prescale/internal/seam/llm"
+	"github.com/pyjeebz/prescale/internal/store"
+)
+
+var rules = config.Default().Invariants
+
+// calls builds calls from lines such as "req_1 http POST /orders ok key=k1 shape=s".
+func calls(lines ...string) []Call {
+	var out []Call
+	for i, line := range lines {
+		f := strings.Fields(line)
+		c := Call{Event: store.Event{ID: fmt.Sprintf("evt_%03d", i+1), LogicalRequestID: f[0], Seam: f[1], Operation: f[2] + " " + f[3], Status: f[4]}}
+		for _, extra := range f[5:] {
+			name, value, _ := strings.Cut(extra, "=")
+			switch name {
+			case "key":
+				c.IdempotencyKey = value
+			case "shape":
+				c.Shape = value
+			case "tool":
+				c.Tools = append(c.Tools, llm.ToolCall{Name: value, Input: "{}"})
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func repeat(n int, line string) []string {
+	var out []string
+	for range n {
+		out = append(out, line)
+	}
+	return out
+}
+
+func TestCheck(t *testing.T) {
+	order := calls("req_1 http POST /orders ok")
+	model := calls("req_1 llm POST /v1/messages ok shape=q tool=stock", "req_1 http GET /stock ok", "req_1 llm POST /v1/messages ok shape=a")
+	for _, tt := range []struct {
+		name string
+		in   Input
+		want string // violation types, comma separated
+		dup  int
+	}{
+		{"happy path", Input{Recorded: order, Live: order}, "", 0},
+		{"late answer, then a second order", Input{Recorded: order, Live: calls("req_1 http POST /orders timeout", "req_1 http POST /orders ok")}, DuplicateSideEffect, 1},
+		{"the same key makes a retry safe", Input{Recorded: order, Live: calls("req_1 http POST /orders timeout key=a", "req_1 http POST /orders ok key=a")}, "", 0},
+		{"a new key for each try doesn't", Input{Recorded: order, Live: calls("req_1 http POST /orders timeout key=a", "req_1 http POST /orders ok key=b")}, DuplicateSideEffect, 1},
+		{"a refused try did nothing", Input{Recorded: order, Live: calls("req_1 http POST /orders 429", "req_1 http POST /orders ok")}, "", 0},
+		{"two requests, one order each", Input{Recorded: order, Live: calls("req_1 http POST /orders ok", "req_2 http POST /orders ok")}, "", 0},
+		{"two orders were recorded", Input{Recorded: calls("req_1 http POST /orders ok", "req_1 http POST /orders ok"), Live: calls("req_1 http POST /orders ok", "req_1 http POST /orders ok")}, "", 0},
+		{"different content is a different call", Input{Recorded: order, Live: calls("req_1 http POST /orders ok shape=a", "req_1 http POST /orders ok shape=b")}, "", 0},
+		{"reads, puts and model calls may repeat", Input{Live: calls("req_1 http GET /a ok", "req_1 http GET /a ok", "req_1 http PUT /b ok", "req_1 http PUT /b ok", "req_1 llm POST /m ok", "req_1 llm POST /m ok")}, "", 0},
+		{"webhook delivered twice", Input{Recorded: order, Deliveries: 2, Live: calls("req_1 http POST /orders ok", "req_1 http POST /orders ok")}, DuplicateSideEffect, 1},
+		{"3 tries are allowed", Input{Recorded: order, Live: calls(append(repeat(2, "req_1 http POST /orders 429"), "req_1 http POST /orders ok")...)}, "", 0},
+		{"4 tries aren't", Input{Recorded: order, Live: calls(repeat(4, "req_1 http POST /orders 429")...)}, RetryAmplification, 0},
+		{"polling isn't retrying", Input{Live: calls(repeat(9, "req_1 http GET /job ok")...)}, "", 0},
+		{"healthy agent", Input{Recorded: model, Live: model}, "", 0},
+		{"runaway agent, reported once", Input{Recorded: model, Live: calls(append(repeat(5, "req_1 llm POST /v1/messages ok shape=q tool=stock"), repeat(5, "req_1 http GET /stock 500")...)...)}, AgentLoopRunaway, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.in.Rules = rules
+			res := Check(tt.in)
+			var types []string
+			for _, v := range res.Violations {
+				types = append(types, v.Type)
+				if v.ID == "" || v.Seam == "" || v.Operation == "" || v.LogicalRequestID == "" || len(v.EventIDs) == 0 || v.Message == "" || v.RecoveryHint == "" {
+					t.Errorf("incomplete violation: %+v", v)
+				}
+			}
+			if got := strings.Join(types, ","); got != tt.want || res.Duplicates != tt.dup {
+				t.Errorf("found %q with %d duplicates, want %q with %d\n%+v", got, res.Duplicates, tt.want, tt.dup, res.Violations)
+			}
+		})
+	}
+}
+
+func TestWorstRequestIsReportedOnce(t *testing.T) {
+	live := calls(append(append(repeat(4, "req_1 http POST /pay 429"), repeat(12, "req_2 http POST /pay 429")...), repeat(5, "req_3 http POST /pay 429")...)...)
+	res := Check(Input{Live: live, Rules: rules})
+	if len(res.Violations) != 1 {
+		t.Fatalf("got %d violations, want 1: %+v", len(res.Violations), res.Violations)
+	}
+	v := res.Violations[0]
+	if v.LogicalRequestID != "req_2" || len(v.EventIDs) != 12 || res.MaxRetryFactor != 12 {
+		t.Errorf("reported %s with %d events, factor %v", v.LogicalRequestID, len(v.EventIDs), res.MaxRetryFactor)
+	}
+	if want := "One request called POST /pay 12 times. The limit is 3x. 2 more requests did too."; v.Message != want {
+		t.Errorf("message = %q\nwant      %q", v.Message, want)
+	}
+}
+
+func TestRulesCanBeRelaxed(t *testing.T) {
+	live := calls("req_1 http POST /logs ok", "req_1 http POST /logs ok")
+	r := rules
+	r.IgnoreDuplicates = []string{"POST /logs"}
+	if res := Check(Input{Live: live, Rules: r}); len(res.Violations) != 0 {
+		t.Errorf("ignored call was reported: %+v", res.Violations)
+	}
+	r = rules
+	r.AllowDuplicateSideEffects = true
+	if res := Check(Input{Live: live, Rules: r}); len(res.Violations) != 0 {
+		t.Errorf("allowed duplicate was reported: %+v", res.Violations)
+	}
+}
