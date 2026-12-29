@@ -7,8 +7,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	_ "embed" // for node.cjs
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -16,6 +18,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -145,20 +148,40 @@ func (c *CA) WriteBundle(dir string) (string, error) {
 	return path, os.WriteFile(path, bundle, 0o600)
 }
 
-// Env returns the settings that send an app's outside calls through the proxy.
+//go:embed node.cjs
+var nodeHook []byte
+
+// Env returns the settings that send an app's outside calls through the proxy. The files
+// they point to are written to dir.
 //
-// They cover curl, Python, Ruby, Go and Node 22.21 or later. Two gaps are known. Go
-// apps never use a proxy for localhost, and on macOS they ignore SSL_CERT_FILE.
-func Env(proxyURL, bundle string) []string {
+// They cover Node, curl, Ruby, and most Python and Go clients. A client can still be told
+// to ignore them, as Python's aiohttp does by default. Two more gaps are known: Go apps
+// never use a proxy for localhost, and on macOS they ignore SSL_CERT_FILE.
+func (p *Proxy) Env(dir string) ([]string, error) {
+	bundle, err := p.ca.WriteBundle(dir)
+	if err != nil {
+		return nil, err
+	}
+	hook := filepath.Join(dir, "prescale-node.cjs")
+	if err := os.WriteFile(hook, nodeHook, 0o600); err != nil {
+		return nil, err
+	}
+	_, direct, err := net.SplitHostPort(p.direct.Addr().String())
+	if err != nil {
+		return nil, err
+	}
+	proxyURL := p.URL()
 	return []string{
 		"HTTP_PROXY=" + proxyURL, "http_proxy=" + proxyURL,
 		"HTTPS_PROXY=" + proxyURL, "https_proxy=" + proxyURL,
 		"NO_PROXY=", "no_proxy=",
-		"NODE_USE_ENV_PROXY=1", // Node's fetch ignores the settings above without it
+		"NODE_USE_ENV_PROXY=1", // helps when a start script replaces NODE_OPTIONS
+		"NODE_OPTIONS=" + strings.TrimSpace(fmt.Sprintf("--require=%q %s", hook, os.Getenv("NODE_OPTIONS"))),
+		"PRESCALE_DIRECT_PORT=" + direct,
 		"NODE_EXTRA_CA_CERTS=" + bundle,
 		"SSL_CERT_FILE=" + bundle,
 		"REQUESTS_CA_BUNDLE=" + bundle,
 		"CURL_CA_BUNDLE=" + bundle,
 		"AWS_CA_BUNDLE=" + bundle,
-	}
+	}, nil
 }
