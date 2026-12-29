@@ -118,9 +118,9 @@ func TestPassAndReset(t *testing.T) {
 	if res.Run.Status != store.StatusPass || res.Run.Outcome.Reason != store.ReasonLimitNotReached || res.PassedUpTo != 3 || res.Run.Outcome.PeakInFlight != 3 || res.Path != "" {
 		t.Errorf("result = %+v", res)
 	}
-	// 2 warm-up runs, then 1, 2 and 3 copies.
-	if data, err := os.ReadFile(r.Dir + "/resets"); err != nil || len(data) != 2*5 {
-		t.Errorf("reset ran %d times, want 5 (%v)", len(data)/2, err)
+	// 2 warm-up runs, then 1, 2 and 3 copies. A busy machine can need more.
+	if data, err := os.ReadFile(r.Dir + "/resets"); err != nil || len(data) < 2*5 {
+		t.Errorf("reset ran %d times, want at least 5 (%v)", len(data)/2, err)
 	}
 }
 
@@ -279,6 +279,39 @@ func TestNameFor(t *testing.T) {
 	} {
 		if got := nameFor(url); got != want || store.CheckName(got) != nil {
 			t.Errorf("nameFor(%s) = %q, want %q", url, got, want)
+		}
+	}
+}
+
+func TestDecide(t *testing.T) {
+	pass, fail := level{status: store.StatusPass}, level{status: store.StatusFail}
+	slow := level{status: store.StatusInconclusive, reason: store.ReasonMachineTooSlow}
+	other := level{status: store.StatusInconclusive, reason: store.ReasonSeamUnmatched}
+	busy := func(l level) level { l.report.Starved = true; return l }
+	for _, tt := range []struct {
+		name    string
+		results []level // of each run; there must be exactly as many
+		want    store.Status
+	}{
+		{"pass", []level{pass}, store.StatusPass},
+		{"fail", []level{fail}, store.StatusFail},
+		{"a failure on a busy machine still happened", []level{busy(fail)}, store.StatusFail},
+		{"a pass on a busy machine happens twice", []level{busy(pass), busy(pass)}, store.StatusPass},
+		{"a pass that doesn't happen twice", []level{busy(pass), fail}, store.StatusFail},
+		{"too slow once", []level{slow, pass}, store.StatusPass},
+		{"too slow between two passes", []level{busy(pass), slow, busy(pass)}, store.StatusPass},
+		{"always too slow", []level{slow, slow, slow, slow}, store.StatusInconclusive},
+		{"inconclusive for another reason", []level{other}, store.StatusInconclusive},
+	} {
+		runs := 0
+		got, err := decide(func() (level, error) {
+			if runs++; runs > len(tt.results) {
+				return level{}, errors.New("ran too often")
+			}
+			return tt.results[runs-1], nil
+		})
+		if err != nil || got.status != tt.want || runs != len(tt.results) {
+			t.Errorf("%s: %q after %d runs, %v; want %q after %d", tt.name, got.status, runs, err, tt.want, len(tt.results))
 		}
 	}
 }
