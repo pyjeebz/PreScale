@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -196,40 +195,6 @@ func safeEnv(env []string) []string {
 		out = append(out, kv)
 	}
 	return out
-}
-
-// databases are address types that don't go through the HTTP proxy, so a replay would
-// really write to them.
-var databases = map[string]bool{
-	"postgres": true, "postgresql": true, "mysql": true, "mariadb": true, "mongodb": true, "mongodb+srv": true,
-	"redis": true, "rediss": true, "amqp": true, "amqps": true, "nats": true, "kafka": true,
-}
-
-// checkDatabases refuses to replay against a database that isn't on this machine or a
-// private network.
-func checkDatabases(env []string) error {
-	for _, kv := range env {
-		name, value, _ := strings.Cut(kv, "=")
-		scheme, _, ok := strings.Cut(value, "://")
-		if !ok || !databases[strings.ToLower(scheme)] {
-			continue
-		}
-		u, err := url.Parse(value)
-		if err != nil || !public(u.Hostname()) {
-			continue
-		}
-		return usageErr("point "+name+" at a local test database",
-			"%s points to %s, and replaying many copies would write to it for real", name, u.Hostname())
-	}
-	return nil
-}
-
-func public(host string) bool {
-	if ip := net.ParseIP(host); ip != nil {
-		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast()
-	}
-	// A name with no dot, such as "db", is a container or a machine nearby.
-	return strings.Contains(host, ".") && !strings.HasSuffix(host, ".localhost") && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".internal")
 }
 
 // Kind says whose problem an Error is.
