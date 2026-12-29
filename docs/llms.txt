@@ -32,6 +32,10 @@ Fault profiles: load-threshold (the default, no faults), webhook-dup, timeout, d
 
 Don't raise the limits or relax the rules in prescale.yaml to get a pass, and don't delete the seed.
 
+### GitHub Actions
+
+`uses: pyjeebz/PreScale@<version>` with `args: amplify --at 50x --seed 1` checks a pull request. Commit `.prescale/flows` first, always give a seed, and set `permissions: pull-requests: write` for the comment. If the check fails, run the command in the comment on your own machine, and follow the repair loop from step 2.
+
 ### Databases
 
 Replays really run SQL, so the app needs a local Postgres test database. PreScale finds it through DATABASE_URL, PGHOST or .env. Set `target.reset_cmd` in prescale.yaml to a command that empties the tables the app writes to.
