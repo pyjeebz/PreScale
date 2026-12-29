@@ -60,6 +60,9 @@ const (
 	slowMS = 100
 	// marginMS is how long word of the app's timeout may take to get here.
 	marginMS = 10
+	// togetherMS is how long the app has to be silent after it acted by itself. Requests that
+	// give up at the same moment don't all say so at once, least of all on a busy machine.
+	togetherMS = 5
 )
 
 // Options configures one run.
@@ -350,14 +353,19 @@ func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(
 func (s *Scheduler) next(ctx context.Context) error {
 	stalled := time.Now().Add(s.opts.Stall)
 	linger := time.Now().Add(gridMS * time.Millisecond)
+	var silent time.Time // when the app has been silent for long enough
 	for {
 		// Take in everything that has already arrived before judging what is first.
 		for len(s.in) > 0 {
 			s.handle(<-s.in)
+			silent = time.Now().Add(togetherMS * time.Millisecond)
 		}
 		until := stalled
 		if s.queue.Len() > 0 {
 			until = s.readyAt(s.queue[0])
+			if until.Before(silent) {
+				until = silent
+			}
 			if !until.After(time.Now()) {
 				return nil
 			}
@@ -370,6 +378,7 @@ func (s *Scheduler) next(ctx context.Context) error {
 		}
 		if got {
 			stalled = time.Now().Add(s.opts.Stall)
+			silent = time.Now().Add(togetherMS * time.Millisecond)
 		} else if s.queue.Len() == 0 {
 			if s.live == 0 {
 				return nil
