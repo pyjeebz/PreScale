@@ -1,0 +1,54 @@
+version: 2
+project_name: prescale
+
+builds:
+  - main: ./cmd/prescale
+    env: [CGO_ENABLED=0] # one file that runs anywhere, Alpine included
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  # install.sh depends on these names. They have no version in them, so that the newest
+  # release is always at the same address.
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    files: [LICENSE, THIRD_PARTY_NOTICES.md, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ .Version }}-snapshot"
+
+# Off until the TAP_GITHUB_TOKEN secret is there, because GitHub's own token can't write to
+# another repository. Try it on a Mac first: the program isn't signed by Apple, so macOS
+# may refuse to start it.
+homebrew_casks:
+  - repository:
+      owner: pyjeebz
+      name: homebrew-tap
+      token: '{{ with index .Env "TAP_GITHUB_TOKEN" }}{{ . }}{{ end }}'
+    skip_upload: '{{ if index .Env "TAP_GITHUB_TOKEN" }}auto{{ else }}true{{ end }}'
+    homepage: https://github.com/pyjeebz/PreScale
+    description: Finds what breaks when an app goes from one request to many
+
+changelog:
+  use: git
+  groups:
+    - title: New
+      regexp: "^feat"
+      order: 0
+    - title: Fixed
+      regexp: "^fix"
+      order: 1
+  filters:
+    include: ["^feat", "^fix"]
+
+# Nobody can download a draft until you press Publish on GitHub.
+release:
+  draft: true
+  prerelease: auto
