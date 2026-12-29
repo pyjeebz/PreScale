@@ -66,6 +66,10 @@ func (r *Result) note(text string) {
 // rule, and saves the failure.
 func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) {
 	began := time.Now()
+	if len(o.Flow.Calls) == 0 {
+		// Don't start the app to find out: any call it makes now would be a real one.
+		return Result{}, usageErr("prescale record again, once the app's calls go through PreScale", "the flow %s has no outside calls, so there is nothing to test", o.Flow.Name)
+	}
 	profile := o.Faults
 	if profile == "" {
 		profile = r.Config.Amplify.FaultProfile
@@ -100,6 +104,7 @@ func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) 
 	}
 	finish := func(l level, seed int64) (Result, error) {
 		res.note(b.errorNote(l))
+		res.note(b.nearby)
 		res.Run = r.report(o.Flow, l, seed, most, profile, time.Since(began))
 		if res.Run.Status != store.StatusFail {
 			return res, nil
@@ -163,6 +168,7 @@ func (r *Runner) Replay(ctx context.Context, saved store.Run, flow store.Flow) (
 	}
 	res.note(patienceNote(l))
 	res.note(b.errorNote(l))
+	res.note(b.nearby)
 	res.Run = r.report(flow, l, saved.Seed, c.Multiplier, c.FaultProfile, time.Since(began))
 	res.Path, err = r.Store.SaveReplay(res.Run)
 	return res, err
@@ -280,9 +286,6 @@ func (r *Runner) trials(profile string, flow store.Flow) ([][]config.Fault, erro
 			f.Match = op
 			out = append(out, []config.Fault{f})
 		}
-	}
-	if len(out) == 0 {
-		return nil, usageErr("prescale amplify --faults webhook-dup", "the flow has no outside calls to put faults on")
 	}
 	return out, nil
 }
