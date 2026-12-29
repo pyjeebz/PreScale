@@ -142,6 +142,9 @@ type Report struct {
 	// Disturbed counts answers the app gave up on because PreScale was late with them,
 	// and not because of the schedule. A run where this happened can't be trusted.
 	Disturbed int
+	// Starved says that the machine was too busy to be sure of the order. One pass isn't
+	// enough then. See pulse.
+	Starved bool
 }
 
 // Scheduler runs one schedule. Use a new one for each run.
@@ -289,8 +292,10 @@ func (s *Scheduler) Do(ctx context.Context, c Call) Answer {
 // Run sends n copies of a request at once and returns when all of them are answered.
 // send delivers one copy to the app and returns its reply status. It is called once
 // for each delivery, in its own goroutine.
-func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(ctx context.Context, request int) string) (Report, error) {
+func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(ctx context.Context, request int) string) (rep Report, err error) {
 	defer close(s.over)
+	p := startPulse()
+	defer func() { rep.Starved = p.end() }()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
