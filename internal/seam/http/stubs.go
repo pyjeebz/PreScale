@@ -60,6 +60,9 @@ type stubs struct {
 func newStubs(red *redact.Redactor, calls []store.Call) (*stubs, error) {
 	s := &stubs{asked: map[string][]string{}, answered: map[string]int{}}
 	for _, c := range calls {
+		if c.Statement != nil {
+			continue // the database answers those itself
+		}
 		u, err := url.Parse(c.Request.URL)
 		if err != nil {
 			return nil, err
