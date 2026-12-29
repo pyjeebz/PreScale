@@ -1,0 +1,88 @@
+---
+title: "How PreScale finds the same failure every time"
+sidebarTitle: "How it works"
+description: "How PreScale answers your app's outside calls from a recording, decides their order with a seed, and finds the smallest number that breaks."
+keywords: ["determinism", "seed", "virtual time", "replay"]
+---
+
+PreScale controls the edges of your app: which outside call is answered when, and how. A number called the seed decides all of it. The same seed gives the same answers in the same order, so a failure that you saw once comes back when you ask for it.
+
+## The loop
+
+1. **Record.** PreScale starts your app and waits for one request that works. It saves the request with every outside call that it caused, and masks secrets.
+2. **Amplify.** It starts your app again and sends many copies at the same moment. From now on it answers the outside calls itself, from the recording.
+3. **Replay.** When a rule breaks, the seed is saved. After a fix, `prescale replay` runs the same schedule against the new code.
+
+The outside services are only contacted while recording. Postgres is different: [the SQL really runs](/guides/postgres), in a local test database.
+
+## Real limits, not chance
+
+By default, PreScale causes no failures at random. The pretend services have limits, as real ones do. With 10 calls allowed at once, the 11th gets a 429 and the 10th never does. So "breaks at 11 copies" means that the limit was the cause.
+
+Try it. This is a simple model of a shop that charges a card once for each customer:
+
+<LimitModel />
+
+With more copies than the limit, some calls are refused. That alone breaks no rule, because your app may handle it well. It breaks a rule when one request tries the same call more than 3 times, which is the default for `max_retry_amplification`.
+
+<Note>
+  The model leaves out waiting. In a real run, an app that waits as long as `Retry-After` says gets through on a later try.
+</Note>
+
+You can also do [one exact thing wrong](/reference/faults), such as one late answer, with a single copy. If one copy is enough to break something, PreScale says 1 and names the fault. It doesn't blame load.
+
+## Finding the smallest number
+
+`amplify --at 100x` tries 1, 2, 4 and 8 copies, and so on, until a rule breaks or it reaches 100. Then it narrows down between the last pass and the first failure. Your app is started fresh for each attempt, so nothing that it remembers from one changes the next.
+
+Under load, the smallest number has to break twice before it is reported.
+
+## Keeping the order the same
+
+Your app is a real program, so its threads run in any order they like. PreScale gets a repeatable order out of that in three ways:
+
+- **One thing at a time.** It gives your app one request or one answer, and waits for the reaction before it gives the next.
+- **Simulated time.** When every request is only waiting for an answer, the clock jumps ahead. A run with one-second answers can take a fraction of a second.
+- **Real time for your app's own timers.** When your app may act by itself, because it is sleeping before a retry or could give up on a slow answer, the clock runs normally.
+
+PreScale can't control the clock, threads or random numbers inside your app. An app that waits a random time before a retry can still act in a different order.
+
+## When it can't tell
+
+A result is a pass only if your app reached the code under test. If a "fix" makes the app return early, the bug never gets a chance to appear. PreScale then says [inconclusive](/reference/results#why-a-run-is-inconclusive) instead of turning green.
+
+export const LimitModel = () => {
+  const [copies, setCopies] = useState(11);
+  const [tries, setTries] = useState(12);
+  const limit = 10;
+  const refused = Math.max(0, copies - limit);
+  const breaks = refused > 0 && tries > 3;
+  const calls = Math.min(copies, limit) + refused * tries;
+  const accent = "#d0562d";
+  const calm = "#4f8f6b";
+  return (
+    <div className="not-prose" style={{ border: "1px solid rgba(127,127,127,.3)", borderRadius: 8, padding: 16, display: "grid", gap: 14, fontSize: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14 }}>
+        <label style={{ display: "grid", gap: 4 }}>
+          Copies at the same moment: {copies}
+          <input type="range" min={1} max={20} value={copies} onChange={(e) => setCopies(Number(e.target.value))} />
+        </label>
+        <label style={{ display: "grid", gap: 4 }}>
+          Tries after "too many requests": {tries}
+          <input type="range" min={1} max={12} value={tries} onChange={(e) => setTries(Number(e.target.value))} />
+        </label>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} aria-hidden="true">
+        {Array.from({ length: copies }, (_, i) => (
+          <span key={i} style={{ minWidth: 34, padding: "4px 0", textAlign: "center", borderRadius: 4, color: "#fff", background: i < limit ? calm : accent }}>
+            {i < limit ? 1 : tries}
+          </span>
+        ))}
+      </div>
+      <div style={{ opacity: 0.8 }}>Each box is one request, with the number of payment calls it makes. The limit is 10 at once.</div>
+      <div role="status" style={{ fontWeight: 600 }}>
+        {calls} {calls === 1 ? "call" : "calls"} for {copies} {copies === 1 ? "customer" : "customers"}. {breaks ? `Breaks a rule: one request tried ${tries} times, and 3 is the limit.` : refused > 0 ? `${refused} refused, but no rule breaks.` : "Everybody gets through."}
+      </div>
+    </div>
+  );
+};
