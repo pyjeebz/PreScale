@@ -4,7 +4,7 @@ project_name: prescale
 builds:
   - main: ./cmd/prescale
     env: [CGO_ENABLED=0] # one file that runs anywhere, Alpine included
-    goos: [linux, darwin]
+    goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags:
@@ -12,10 +12,13 @@ builds:
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
-  # install.sh depends on these names. They have no version in them, so that the newest
+  # install.sh and install.ps1 depend on these names. They have no version in them, so that the newest
   # release is always at the same address.
   - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
     formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     files: [LICENSE, THIRD_PARTY_NOTICES.md, README.md]
 
 checksum:
