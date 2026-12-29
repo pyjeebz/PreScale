@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"github.com/pyjeebz/prescale/internal/redact"
 	"github.com/pyjeebz/prescale/internal/scheduler"
 	"github.com/pyjeebz/prescale/internal/store"
+	"github.com/pyjeebz/prescale/internal/testport"
 )
 
 // These tests run the example app as a real, separate process and touch it only
@@ -27,7 +27,7 @@ import (
 
 func buildShop(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "shop")
+	bin := filepath.Join(t.TempDir(), "shop.exe") // Windows needs the ending, and nobody else minds
 	if out, err := exec.Command("go", "build", "-o", bin, "../../../examples/buggy-checkout-agent").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -36,12 +36,7 @@ func buildShop(t *testing.T) string {
 
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
+	return testport.Addr(testport.Pick(t))
 }
 
 // startShop starts the app and returns a function that stops it.
@@ -73,6 +68,7 @@ func recordShop(t *testing.T, bin, services, path, body string) store.Flow {
 	t.Helper()
 	ca, addr := newCA(t), freeAddr(t)
 	rec := NewRecorder(&url.URL{Scheme: "http", Host: addr}, "/healthz", nil)
+	rec.Ready()
 	p := listen(t, ca, rec.Inbound(), rec.Outbound())
 	stop := startShop(t, bin, p, addr, services)
 	defer stop()
