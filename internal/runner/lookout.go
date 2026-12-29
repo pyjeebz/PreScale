@@ -13,7 +13,7 @@ import (
 //
 // It looks many times a second, so it can miss a connection that is gone within a few
 // milliseconds. One to a service on the internet takes longer than that. It works on
-// Linux only.
+// Linux and Windows.
 type lookout struct {
 	leaving func() // called at the first connection that leaves this network
 
@@ -38,7 +38,7 @@ var isOutside = func(a netip.Addr) bool { return public(a.String()) }
 func watch(p *process, ours []int, leaving func()) *lookout {
 	l := &lookout{leaving: leaving}
 	toUs := func(to netip.AddrPort) bool { return slices.Contains(ours, int(to.Port())) && to.Addr().IsLoopback() }
-	l.end = watchConnections(p.cmd.Process.Pid, toUs, func(to netip.AddrPort, old bool) {
+	l.end = watchConnections(p.group, toUs, func(to netip.AddrPort, old bool) {
 		database := slices.Contains(databasePorts, to.Port())
 		l.mu.Lock()
 		defer l.mu.Unlock()
