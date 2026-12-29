@@ -2,7 +2,7 @@ package pgseam
 
 import (
 	"net"
-	"path/filepath"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -110,7 +110,7 @@ func Find(env []string) []*Address {
 // folder of a Unix socket.
 func locate(host, port string) (network, addr string) {
 	if strings.HasPrefix(host, "/") {
-		return "unix", filepath.Join(host, ".s.PGSQL."+port)
+		return "unix", path.Join(host, ".s.PGSQL."+port)
 	}
 	return "tcp", net.JoinHostPort(strings.Trim(host, "[]"), port)
 }
