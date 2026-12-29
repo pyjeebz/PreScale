@@ -15,7 +15,7 @@ func TestPulse(t *testing.T) {
 	}{
 		{"quiet", []time.Duration{ms, 2 * ms, 13 * ms, 4 * ms}, time.Second, false},
 		{"many small delays that don't count", repeat(4*ms, 100), time.Second, false},
-		{"one long stall", []time.Duration{60 * ms}, 5 * time.Second, true},
+		{"one long stall", []time.Duration{40 * ms}, 5 * time.Second, true},
 		{"late all the time", repeat(15*ms, 10), time.Second, true},
 		{"late now and then in a long run", repeat(15*ms, 10), 5 * time.Second, false},
 	} {
