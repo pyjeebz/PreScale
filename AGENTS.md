@@ -12,6 +12,7 @@ A single Go binary that finds what breaks when an app goes from 1 request to 1,0
 | `prescale amplify [--at 100x] [--faults <profile>] [--seed N] [--json]` | Replays copies on a schedule fixed by the seed. On a failure, writes `.prescale/<seed>.json` |
 | `prescale replay --seed N [--json]` | Reruns that schedule against the current code |
 | `prescale mcp` | Serves `prescale_list_flows`, `prescale_amplify`, `prescale_replay` and `prescale_inspect_seed` over stdio |
+| `prescale comment [--id name]` | Turns a JSON result on stdin into a pull request comment. Only the GitHub Action needs it, so the usage text leaves it out |
 
 ## Exit codes
 
@@ -45,6 +46,7 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never decide a fault by chance.** Derive it from the seed and the identity of the call, not from the order of random draws. Otherwise a fix that adds one call shifts every later fault.
 - **Never order releases by goroutine timing.** Use `(virtual_ts_ms, seq)`. `seq` is given out when an event is processed. Ties are broken by a seeded rank, never by what arrived first.
 - **Never trust a run with `Disturbed` above 0.** The machine was too slow for the app's own timeout. Run it again, and call it inconclusive if that keeps happening.
+- **Never trust a single pass with `Starved` set.** The machine was too busy to be sure of the order, so it has to pass twice. See `level` in `internal/runner/level.go`.
 - **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux, which stops the run. Never turn either into a warning.
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it.
 - **Never report a breaking number under load that broke only once** without saying so. See `sweep` in `internal/runner/runner.go`.
@@ -70,11 +72,13 @@ internal/seam/pg/              the Postgres proxy: orders statements and learns 
 internal/report/               the JSON result, shared by --json and MCP
 internal/mcp/                  the MCP server and its four tools
 internal/prcomment/            turns a JSON result into a pull request comment
+action.yml, action/            the GitHub Action, its scripts, and tests for them and install.sh
+install.sh                     the installer for people, which the action uses too
+.goreleaser.yaml               what a release holds
+.github/workflows/             ci.yml checks every push; release.yml builds a release for a tag
 docs/                          reference.md for people, llms.txt for agents
 examples/buggy-checkout-agent/ the example app with three planted bugs
 ```
-
-Coming: the GitHub Action that will use `internal/prcomment`.
 
 ## How the order stays the same
 
@@ -102,6 +106,15 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 - Reads, `BEGIN`, `COMMIT` and `ROLLBACK` don't count as reaching the code under test. See `matters` in `internal/runner/database.go`.
 - Test against a real database too: `PRESCALE_TEST_POSTGRES=postgres://postgres@127.0.0.1:5432/test go test ./internal/seam/pg`. It must let that user in without a password, and the test replaces the tables `a` and `b_once`.
 
+## The GitHub Action and releases
+
+- Inputs and results reach the scripts as environment variables. Never write `${{ }}` inside a `run:` text: a pull request could run commands that way.
+- Only `action/comment.sh` gets the token, and the app under test has stopped by then.
+- `install.sh` depends on the archive names in `.goreleaser.yaml`. `action/check-dist.sh` checks that they fit.
+- To release: push a tag such as `v0.1.0`. `release.yml` runs all of CI and makes a draft. Read it, then press Publish on GitHub. Only the owner does this.
+- Homebrew is off until the repository has a `TAP_GITHUB_TOKEN` secret that can write to `pyjeebz/homebrew-tap`. Try the cask on a Mac first: macOS may block it, because the program isn't signed by Apple.
+- After the first release, take "there is no release yet" out of the README.
+
 ## Build order
 
 Do these in order. Don't start one until the one before it passes.
@@ -113,14 +126,16 @@ Do these in order. Don't start one until the one before it passes.
 - [x] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types (`TestSameSeedSameAnswer`)
 - [x] 6. MCP server, README and `docs/llms.txt`
 - [x] 7a. Postgres seam and the pool starvation detector
-- [ ] 7b. GitHub Action, CI, releases and the install script
+- [x] 7b. GitHub Action, CI, releases and the install script. Tested on one machine; not yet run on GitHub itself
 
 ## Check your work
 
 ```bash
 gofmt -l .
 go vet ./...
-go test -race ./...
+go test -race -p 1 ./...
 ```
+
+`-p 1` runs one package at a time. Many tests start real apps and depend on timing, so they get in each other's way without it. On a machine with 3 or 4 processors, add `-parallel 1`, as CI does.
 
 Targets: binary under 25 MB, startup under 50 ms, one replay of the example app under 3 seconds.
