@@ -120,6 +120,13 @@ func TestPoolStarvation(t *testing.T) {
 	if v := Check(Input{Live: []Call{statement("req_1", "BEGIN", true, 500)}, Rules: rules}).Violations; len(v) != 0 {
 		t.Errorf("a wait at the limit was reported: %+v", v)
 	}
+	// A replay of a wait of 505 ms can come to 495 by chance. A real fix is far below.
+	for waited, want := range map[int64]string{510: "waited 510 ms", 495: "still waited 495 ms", 451: "too close to the limit of 500 ms", 450: "", 20: ""} {
+		v := Check(Input{Live: []Call{statement("req_1", "BEGIN", true, waited)}, Rules: rules, WasStarved: true}).Violations
+		if (len(v) == 1) != (want != "") || want != "" && !strings.Contains(v[0].Message, want) {
+			t.Errorf("replay with a wait of %d ms: %+v, want %q", waited, v, want)
+		}
+	}
 	slow := statement("req_1", "SELECT report", false, 900)
 	usual := slow
 	usual.PauseMS = 800 // the app always works for that long before this one
