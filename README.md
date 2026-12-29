@@ -81,13 +81,13 @@ There is no release yet, so build it as above. Once there is one, these install 
 Linux, macOS and WSL:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.sh | sh
+curl -fsSL https://prescale.dev/install | sh
 ```
 
 Windows 10 and 11, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.ps1 | iex
+irm https://prescale.dev/install.ps1 | iex
 ```
 
 Both check the download, and neither asks for administrator rights. `prescale` goes in `~/.local/bin`, or in `%LOCALAPPDATA%\Programs\prescale` on Windows, where that folder is also added to your `PATH`. Set `PRESCALE_INSTALL_DIR` to choose another folder, or `PRESCALE_VERSION` for an older release.
