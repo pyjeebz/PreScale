@@ -60,20 +60,20 @@ Serves four tools to a coding agent over stdin and stdout: `prescale_list_flows`
 | `timeout` | One outside call gets its answer very late. The service did the work |
 | `disconnect` | One outside call loses its connection |
 | `rate-limit` | One kind of outside call always gets a 429 |
-| `server-error` | One kind of outside call always gets a 500 |
+| `server-error` | One kind of outside call always gets a 500. For a database statement, it is a serialization failure (`40001`) |
 
-All but the first are tried on each recorded call in turn. The result names the call that broke something.
+All but the first are tried on each recorded call in turn. The result names the call that broke something. `disconnect` and `server-error` are also tried on each statement that changes something, and on `COMMIT`.
 
 You can add your own under `faults`. Each fault has:
 
 | Key | Meaning |
 | --- | --- |
 | `type` | `timeout`, `status_429`, `status_500`, `latency`, `disconnect`, `duplicate_webhook` or `db_pause` |
-| `match` | The start of the call it applies to, such as `POST /v1/orders`. Empty means every call |
+| `match` | The start of the call it applies to, such as `POST /v1/orders` or `INSERT orders`. Empty means every call |
 | `call` | Which matching call of each request, counting from 1. 0 means all of them |
 | `delay_ms` | How long, for `timeout`, `latency` and `db_pause` |
 
-`db_pause` does nothing yet, because PreScale can't control a database yet. A run with it is inconclusive.
+`db_pause` only applies to database statements. If the app makes none, the run is inconclusive.
 
 ## Settings
 
@@ -87,7 +87,7 @@ target:
   base_url: "http://127.0.0.1:8080"
   start_cmd: "npm start"        # example; by default, the command that was recorded
   healthcheck: "/healthz"       # example; by default, the app is ready once its port is open
-  reset_cmd: "./reset-db.sh"    # example; runs before every attempt
+  reset_cmd: "./reset-db.sh"    # example; runs before a recording and before every attempt
   replay_headers:               # example; filled in from your environment, never saved
     authorization: "Bearer ${TEST_TOKEN}"
 
@@ -95,8 +95,8 @@ seams:
   http_proxy_port: 19090        # where record waits for your request
   llm_upstream_match: [api.openai.com, api.anthropic.com]
   postgres:
-    listen_port: 15432          # not used yet
-    max_pool_size: 10           # not used yet
+    listen_port: 15432          # where the app's connections go; if taken, another port is used
+    max_pool_size: 10           # transactions that can be open at once; the next one waits
 
 amplify:
   default_multiplier: 100
@@ -119,7 +119,7 @@ invariants:
   max_retry_amplification: 3    # tries of one call before it counts as a storm
   allow_duplicate_side_effects: false
   ignore_duplicates: ["POST /v1/logs"]   # example; calls that may repeat
-  max_pool_wait_ms: 500         # not used yet
+  max_pool_wait_ms: 500         # longest wait for a database connection; 0 turns the rule off
   max_agent_repeated_tool_calls: 3
 
 redact:                         # extra names to mask
@@ -131,19 +131,22 @@ redact:                         # extra names to mask
 
 **AI services.** A call counts as an AI call if its host is in `llm_upstream_match`, or if its path ends in `/v1/messages`, `/chat/completions` or `/v1/responses`.
 
+**Databases.** PreScale looks for Postgres addresses in the environment, and then in `.env.development.local`, `.env.local`, `.env.development` and `.env`. It knows URLs such as `postgres://`, `postgresql+asyncpg://` and `jdbc:postgresql://`, settings such as `host=localhost dbname=shop`, and `PGHOST` with `PGPORT`. The app gets the same address with only the host and port changed, and without TLS. Drivers' own housekeeping, such as `SET`, `SELECT 1` and reads of Postgres's own tables, isn't recorded or delayed.
+
 ## The rules
 
 | Violation | It broke the rule because |
 | --- | --- |
-| `duplicate_side_effect` | A POST or PATCH happened more often than in the recording. Repeats with the same `Idempotency-Key` count once |
+| `duplicate_side_effect` | A POST, a PATCH or an INSERT happened more often than in the recording. Repeats with the same `Idempotency-Key` count once. An INSERT only counts if it added a row that was committed, and one with `ON CONFLICT ... DO UPDATE` doesn't count |
 | `retry_amplification` | One request tried the same call more than `max_retry_amplification` times, and some tries failed |
+| `pool_starvation` | One request waited longer than `max_pool_wait_ms` for a database connection, counting the app's own pool. The message names the call that others made while holding theirs |
 | `agent_loop_runaway` | The model was led to ask for the same tool with the same input more than `max_agent_repeated_tool_calls` times |
 
 ## Why a run is inconclusive
 
 | Reason | What happened | What to do |
 | --- | --- | --- |
-| `seam_unmatched` | The app made a call that isn't in the recording, or none at all | If the change was on purpose, record again |
+| `seam_unmatched` | The app made a call that isn't in the recording, or none that matters. Reading from the database isn't enough | If the change was on purpose, record again. If the app remembers earlier runs, set `target.reset_cmd` |
 | `early_error` | The app turned the request away before calling anything | For a login, set `target.replay_headers`. If IDs are looked up, set `amplify.vary` |
 | `fault_not_triggered` | The call that should have failed was never made | Check whether the route changed, or record again |
 | `machine_too_slow` | The app gave up on calls that PreScale wasn't holding back | Close other programs and try again. App timeouts under about 200 ms are too short to test |
@@ -186,7 +189,9 @@ When there is no result, the object has `status` set to `error`, with `exit_code
 | `.prescale/<seed>.json` | A failure, with every event in order | Yes, to keep it as a test |
 | `.prescale/runs/<seed>.json` | The newest replay of a seed | No |
 
-In an event, `virtual_ts_ms` is simulated time, and `status` is `ok`, `429`, `500`, `disconnect` or `timeout`. A `timeout` means the app stopped waiting, though the service did the work.
+In an event, `virtual_ts_ms` is simulated time, and `status` is `ok`, `429`, `500`, `disconnect` or `timeout`. A `timeout` means the app stopped waiting, though the service did the work. A database statement that failed has Postgres's own code instead, such as `23505`.
+
+Under load, the smallest number of copies has to break twice before it is reported. If nothing breaks twice, the failure is still reported, with a note.
 
 ## Known gaps
 
@@ -194,6 +199,9 @@ In an event, `virtual_ts_ms` is simulated time, and `status` is `ok`, `429`, `50
 - WebSockets, gRPC and other HTTP/2-only services aren't supported.
 - On macOS, Go apps ignore the certificate setting, so their HTTPS calls fail while recording. PreScale also can't notice calls that get past it there.
 - On Linux, a call that gets past PreScale to a service on the same machine can be too quick to notice.
+- Postgres is the only database that PreScale controls. A replay lets the app use others, and can't order those calls.
+- An app that builds its database address from settings such as `DB_HOST` connects past PreScale. On Linux, a note says so. Set `PGHOST` or `DATABASE_URL` instead.
+- PreScale recognises ordinary SQL. A change made inside a database function shows up as a read, such as `SELECT place_order`.
 - A signed webhook is turned away in a replay, because the signature is masked and the copies differ. Switch the check off in test mode.
 - A login route itself can't be replayed, because the password in its body is masked.
 - One request or response can be up to 10 MB.
