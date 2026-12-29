@@ -1,0 +1,80 @@
+name: PreScale
+description: Replays one recorded request as many copies, and fails the check if something breaks.
+author: pyjeebz
+branding:
+  icon: layers
+  color: orange
+
+inputs:
+  args:
+    description: An amplify or replay command with its flags, separated by spaces. --json is added for you.
+    default: amplify --at 50x --seed 1
+  working-directory:
+    description: The folder with .prescale and prescale.yaml.
+    default: .
+  comment:
+    description: Set to false to leave pull requests alone. The result is always in the job summary.
+    default: "true"
+  allow-inconclusive:
+    description: Set to true to let the check pass when nothing could be proved (exit code 4).
+    default: "false"
+  version:
+    description: The release to install, such as v0.1.0. By default, the one after the @ in uses, or else the newest.
+    default: ""
+  binary:
+    description: A prescale program that is already on the machine. Nothing is downloaded then.
+    default: ""
+  github-token:
+    description: Used only to comment on the pull request. It needs pull-requests write permission.
+    default: ${{ github.token }}
+
+outputs:
+  status:
+    description: pass, fail, inconclusive or error.
+    value: ${{ steps.run.outputs.status }}
+  seed:
+    description: The seed of the run. Empty if PreScale couldn't run.
+    value: ${{ steps.run.outputs.seed }}
+  exit-code:
+    description: PreScale's own exit code, from 0 to 4.
+    value: ${{ steps.run.outputs.exit-code }}
+
+# Inputs reach the scripts as environment variables. Written into the script text, one
+# from a pull request could run commands of its own.
+runs:
+  using: composite
+  steps:
+    - name: Install PreScale
+      if: inputs.binary == ''
+      shell: bash
+      env:
+        PRESCALE_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: '"$GITHUB_ACTION_PATH/action/install.sh"'
+
+    - name: Run PreScale
+      id: run
+      shell: bash
+      env:
+        PRESCALE_ARGS: ${{ inputs.args }}
+        PRESCALE_BINARY: ${{ inputs.binary }}
+        PRESCALE_FOLDER: ${{ inputs.working-directory }}
+        MATRIX: ${{ toJSON(matrix) }}
+      run: '"$GITHUB_ACTION_PATH/action/run.sh"'
+
+    # The only step that sees the token. The app under test has stopped by now.
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PULL_REQUEST: ${{ github.event.pull_request.number }}
+        STATUS: ${{ steps.run.outputs.status }}
+      run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
+
+    - name: Pass or fail
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.run.outputs.exit-code }}
+        ALLOW_INCONCLUSIVE: ${{ inputs.allow-inconclusive }}
+      run: '"$GITHUB_ACTION_PATH/action/finish.sh"'
