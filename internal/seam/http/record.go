@@ -134,30 +134,50 @@ func (r *Recorder) Outbound() http.Handler {
 		if _, ok := llm.Detect(req.URL.Host, req.URL.Path, r.llmHosts); ok {
 			call.Seam = "llm"
 		}
-		// Take a place in the list now, so calls are listed in the order they began.
-		var list *[]store.Call
-		var i int
-		r.update(func() {
-			list = &r.rec.Calls
-			if r.began.IsZero() {
-				list = &r.rec.Startup
-			} else {
-				call.OffsetMS = time.Since(r.began).Milliseconds()
-				r.rec.Parallel = r.rec.Parallel || r.open > 0
-			}
-			i = len(*list)
-			call.Seq = i + 1
-			*list = append(*list, call)
-			r.open++
-		})
+		done := r.note(call)
 		began := time.Now()
 		w = &heldWriter{ResponseWriter: w, until: began.Add(r.hold)}
 		r.forward(w, req, req.URL, true, func(ex store.Exchange) {
 			// Held or not, the call is only over for the app once it has its answer.
 			time.Sleep(time.Until(began.Add(r.hold)))
-			r.update(func() { (*list)[i].Exchange = ex; r.open-- })
+			done(func(c *store.Call) { c.Exchange = ex })
 		})
 	})
+}
+
+// note takes a place in the list for a call that begins now, so calls are listed in the
+// order they began. The returned function fills it in when the call is over.
+func (r *Recorder) note(call store.Call) (done func(fill func(*store.Call))) {
+	var list *[]store.Call
+	var i int
+	r.update(func() {
+		list = &r.rec.Calls
+		if r.began.IsZero() {
+			list = &r.rec.Startup
+		} else {
+			call.OffsetMS = time.Since(r.began).Milliseconds()
+			r.rec.Parallel = r.rec.Parallel || r.open > 0
+		}
+		i = len(*list)
+		call.Seq = i + 1
+		*list = append(*list, call)
+		r.open++
+	})
+	return func(fill func(*store.Call)) {
+		r.update(func() { fill(&(*list)[i]); r.open-- })
+	}
+}
+
+// NoteStatement is note for a database statement. It returns nil while the app is
+// starting: a replay uses the real database, so nothing needs to be kept from that.
+func (r *Recorder) NoteStatement(seam string) (done func(fill func(*store.Call))) {
+	r.mu.Lock()
+	starting := r.began.IsZero()
+	r.mu.Unlock()
+	if starting {
+		return nil
+	}
+	return r.note(store.Call{Seam: seam})
 }
 
 // forward sends req to target and streams the answer back. When record is true it
