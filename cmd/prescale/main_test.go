@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +24,8 @@ func runIn(dir string, args ...string) (code int, stdout, stderr string) {
 func saveFlow(t *testing.T, dir, name string) {
 	t.Helper()
 	st := store.Open(filepath.Join(dir, store.DefaultDir), nil)
-	_, _, err := st.SaveFlow(store.Flow{Name: name, Trigger: store.Exchange{Request: store.Request{Method: "POST", URL: "http://x/checkout"}}})
+	call := store.Call{Seq: 1, Seam: "http", Exchange: store.Exchange{Request: store.Request{Method: "POST", URL: "http://pay.test/v1/charges"}}}
+	_, _, err := st.SaveFlow(store.Flow{Name: name, Trigger: store.Exchange{Request: store.Request{Method: "POST", URL: "http://x/checkout"}}, Calls: []store.Call{call}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +37,18 @@ func TestExitCodesAndMessages(t *testing.T) {
 	saveFlow(t, twoFlows, "checkout")
 	saveFlow(t, twoFlows, "refund")
 	if err := os.WriteFile(filepath.Join(badConfig, "prescale.yaml"), []byte("schema_version: \"1\"\nflwo: x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// PreScale's usual port may be in use on the machine that runs the tests.
+	ownPort := t.TempDir()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := fmt.Sprintf("schema_version: \"1\"\nseams: { http_proxy_port: %d }\n", l.Addr().(*net.TCPAddr).Port)
+	l.Close()
+	if err := os.WriteFile(filepath.Join(ownPort, "prescale.yaml"), []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -57,7 +72,7 @@ func TestExitCodesAndMessages(t *testing.T) {
 		{"record, nothing after --", empty, []string{"record", "--"}, 2, "no command to run"},
 		{"record bad port", empty, []string{"record", "--port", "99999", "--", "./app"}, 2, "port 99999"},
 		{"record unsafe name", empty, []string{"record", "--flow", "../x", "--", "./app"}, 2, "isn't valid"},
-		{"record can't start the app", empty, []string{"record", "--port", "1", "--", "./no-such-app", "--nope"}, 3, "can't start the app"},
+		{"record can't start the app", ownPort, []string{"record", "--port", "1", "--", "./no-such-app", "--nope"}, 3, "can't start the app"},
 
 		{"amplify without a flow", empty, []string{"amplify"}, 2, "no recorded flows yet"},
 		{"amplify bad --at", oneFlow, []string{"amplify", "--at", "0x"}, 2, "isn't between 1x and 1000x"},
@@ -71,7 +86,8 @@ func TestExitCodesAndMessages(t *testing.T) {
 
 		{"replay without a seed", empty, []string{"replay"}, 2, "--seed is required"},
 		{"replay unknown seed", empty, []string{"replay", "--seed", "4819"}, 2, "no saved run for seed 4819"},
-		{"mcp", empty, []string{"mcp"}, 2, "isn't built"},
+		{"mcp ends when its input does", empty, []string{"mcp"}, 0, ""},
+		{"mcp stray word", empty, []string{"mcp", "serve"}, 2, `unexpected argument "serve"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
