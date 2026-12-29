@@ -8,7 +8,6 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -368,7 +367,7 @@ func (r *Runner) pickSeed(asked *int64) int64 {
 // was recorded.
 func (r *Runner) command(flow store.Flow) ([]string, error) {
 	if c := r.Config.Target.StartCmd; c != "" {
-		return []string{"sh", "-c", c}, nil
+		return Shell(c), nil
 	}
 	c := flow.Target.Command
 	if len(c) == 0 {
@@ -387,7 +386,7 @@ func (r *Runner) reset(ctx context.Context) error {
 	if r.Config.Target.ResetCmd == "" {
 		return nil
 	}
-	cmd := exec.CommandContext(ctx, "sh", "-c", r.Config.Target.ResetCmd)
+	cmd := newCommand(ctx, Shell(r.Config.Target.ResetCmd))
 	cmd.Dir = r.Dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		text, _ := r.Redactor.Text(strings.TrimSpace(string(out)))
@@ -412,7 +411,7 @@ func (r *Runner) replayHeaders() (map[string]string, error) {
 			return got
 		})
 		if missing != "" {
-			return nil, usageErr("export "+missing+"=...", "target.replay_headers.%s needs the environment variable %s", name, missing)
+			return nil, usageErr(setVariable(missing), "target.replay_headers.%s needs the environment variable %s", name, missing)
 		}
 	}
 	return out, nil
