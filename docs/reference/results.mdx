@@ -1,0 +1,70 @@
+---
+title: "Read a result: exit codes, reasons and JSON"
+sidebarTitle: "Results"
+description: "What each PreScale exit code means, why a run can be inconclusive, every field of the JSON result, and which files are worth committing."
+---
+
+A PreScale run passes, fails or is inconclusive. Scripts and coding agents can read the same result from the exit code or from `--json`.
+
+## Exit codes
+
+| Code | Status | What to do |
+| --- | --- | --- |
+| 0 | `pass` | Every rule held |
+| 1 | `fail` | Read the violation, fix the code, replay the seed |
+| 2 | `error` | Fix the command or the settings |
+| 3 | `error` | The app crashed or can't be reached. Check that it starts |
+| 4 | `inconclusive` | Nothing was proved. **It isn't a pass** |
+
+## Why a run is inconclusive
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `seam_unmatched` | The app made a call that isn't in the recording, or none that matters. Reading from the database isn't enough | If the change was on purpose, record again. If the app remembers earlier runs, set `target.reset_cmd` |
+| `early_error` | The app turned the request away before calling anything | For a login, set `target.replay_headers`. If IDs are looked up, set `amplify.vary` |
+| `fault_not_triggered` | The call that should have failed was never made | Check whether the route changed, or record again |
+| `machine_too_slow` | The app gave up on calls that PreScale wasn't holding back | Close other programs and try again. App timeouts under about 200 ms are too short to test |
+
+`limit_not_reached` can come with a pass. The app stayed under every limit. After a fix, that is a real pass.
+
+## The JSON result
+
+`amplify --json` and `replay --json` print one object. The [MCP tools](/guides/coding-agents) return the same, with a `verdict` in words on top.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `pass`, `fail` or `inconclusive` |
+| `exit_code` | The same as the command's |
+| `seed`, `flow_name` | What was run |
+| `config.breaking_concurrency` | The smallest number of copies that breaks, or 0 |
+| `config.multiplier`, `config.fault_profile`, `config.limits`, `config.faults` | What was asked for |
+| `config.identical_copies` | Whether all copies had the recorded IDs |
+| `outcome.trigger` | `load`, `fault(<type>)`, or `none` when it breaks by itself |
+| `outcome.reason` | Explains an inconclusive run, and some passes |
+| `outcome.seam_reached` | Whether the app made its outside calls |
+| `outcome.limit_tripped` | Whether a pretend service said "too many" |
+| `outcome.peak_in_flight` | The most calls at once to one service |
+| `outcome.min_failing_concurrency` | Always equal to `config.breaking_concurrency` |
+| `passed_up_to` | The largest number of copies that passed |
+| `summary` | Totals: `total_logical_requests`, `total_seam_calls`, `max_retry_factor`, `duplicate_side_effects`, `pool_starvation_events` |
+| `violations` | Each has `id`, `type`, `severity`, `seam`, `operation`, `logical_request_id`, `event_ids`, `message` and `recovery_hint` |
+| `minimal_trace_ref` | The file with every event |
+| `replay_command` | How to run it again |
+| `advice`, `notes` | What it means, and other things worth knowing |
+| `duration_ms`, `prescale_version`, `schema_version` | About the run itself |
+
+When there is no result, the object has `status` set to `error`, with `exit_code`, `error` and often a `hint`.
+
+## How sure a result is
+
+Under load, the smallest number of copies has to break twice before it is reported. If nothing breaks twice, the failure is still reported, with a note. On a machine that is very busy, a pass has to happen twice too.
+
+## Files
+
+| File | What it is | Commit it? |
+| --- | --- | --- |
+| `.prescale/flows/<name>.json` | A recording, with secrets masked | Yes, if others should run it. Look through it first |
+| `.prescale/<seed>.json` | A failure, with every event in order | Yes, to keep it as a test |
+| `.prescale/runs/<seed>.json` | The newest replay of a seed | No |
+
+In an event, `virtual_ts_ms` is simulated time, and `status` is `ok`, `429`, `500`, `disconnect` or `timeout`. A `timeout` means that the app stopped waiting, though the service did the work. A database statement that failed has Postgres's own code instead, such as `23505`.
