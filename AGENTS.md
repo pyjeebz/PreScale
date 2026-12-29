@@ -75,6 +75,7 @@ internal/prcomment/            turns a JSON result into a pull request comment
 action.yml, action/            the GitHub Action, its scripts, and tests for them and install.sh
 install.sh, install.ps1        the installers for people; the action uses the first
 .goreleaser.yaml               what a release holds
+site/                          prescale.dev: a small page and the installers
 .github/workflows/             ci.yml checks every push; release.yml builds a release for a tag
 docs/                          reference.md for people, llms.txt for agents
 examples/buggy-checkout-agent/ the example app with three planted bugs
@@ -122,7 +123,15 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 - `install.sh` and `install.ps1` depend on the archive names in `.goreleaser.yaml`. `action/check-dist.sh` checks that they fit.
 - To release: push a tag such as `v0.1.0`. `release.yml` runs all of CI and makes a draft. Read it, then press Publish on GitHub. Only the owner does this.
 - Homebrew is off until the repository has a `TAP_GITHUB_TOKEN` secret that can write to `pyjeebz/homebrew-tap`. Try the cask on a Mac first: macOS may block it, because the program isn't signed by Apple.
-- After the first release, take "there is no release yet" out of the README.
+- After the first release, take "there is no release yet" out of the README and of `site/index.html`.
+
+## prescale.dev
+
+It is the Vercel project `prescale`, which isn't connected to GitHub. Only `site/deploy.sh` publishes it.
+
+- `/install` and `/install.ps1` are copies of the installers here, made when it deploys. After changing one, deploy, or people get the old one. `site/deploy.sh --check` says whether they match.
+- Any page that replaces `site/index.html` has to keep those two addresses, `google6807ca6b7ad051b5.html` (it proves who owns the site to Google) and the routes in `site/vercel.json`.
+- `/docs` and `/dashboard` still belong to the earlier PreScale. Other projects serve them.
 
 ## Build order
 
