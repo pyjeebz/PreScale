@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -12,9 +13,18 @@ import (
 	"github.com/pyjeebz/prescale/internal/store"
 )
 
-// Marker is the first line of every comment. Readers don't see it. It lets a later run
-// find the comment and update it, instead of adding another one.
-const Marker = "<!-- prescale-comment -->"
+// marker is the first line of a comment. Readers don't see it. It lets a later run find
+// the comment and update it, instead of adding another one. A pull request can have more
+// than one check, so each has an id of its own. Otherwise the last one to finish would
+// replace the others, and a pass could hide a failure.
+func marker(id string) string {
+	if id == "" {
+		return "<!-- prescale-comment -->"
+	}
+	return "<!-- prescale-comment:" + id + " -->"
+}
+
+var simpleID = regexp.MustCompile(`^[A-Za-z0-9_-]*$`)
 
 // result is what "amplify --json" and "replay --json" print. The error fields are only
 // there when a command stopped before it had a result.
@@ -37,14 +47,18 @@ type result struct {
 const maxItems = 5
 
 // Markdown returns a short comment for the JSON that "prescale amplify --json" or
-// "prescale replay --json" printed, including the JSON for an error.
-func Markdown(data []byte) (string, error) {
+// "prescale replay --json" printed, including the JSON for an error. The id tells apart
+// the comments of different checks, and can be empty.
+func Markdown(data []byte, id string) (string, error) {
+	if !simpleID.MatchString(id) {
+		return "", fmt.Errorf("the id %q can only have letters, digits, - and _", id)
+	}
 	var r result
 	if err := json.Unmarshal(data, &r); err != nil {
 		return "", fmt.Errorf("the result isn't JSON from prescale amplify or replay: %w", err)
 	}
 	w := &strings.Builder{}
-	fmt.Fprintln(w, Marker)
+	fmt.Fprintln(w, marker(id))
 	if r.Status == "error" {
 		r.failedToRun(w)
 		return w.String(), nil
