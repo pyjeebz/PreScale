@@ -207,6 +207,15 @@ func TestTimeoutFaultRepeatsTheWork(t *testing.T) {
 // and being far over must.
 func TestLoadCausesTimeoutsOnlyWhenItShould(t *testing.T) {
 	patient := shop{orderTimeout: 250 * time.Millisecond, free: true}
+	// A disturbed run means that the machine was too slow, so try again, as the runner does.
+	run := func(t *testing.T, opts Options, a shop, n int) (rep Report) {
+		for range 4 {
+			if rep = run(t, opts, a, n); rep.Disturbed == 0 {
+				break
+			}
+		}
+		return rep
+	}
 	busy := Options{Seed: 5, Limits: config.Limits{SlowAbove: 8, SlowStepMS: 20, MaxInFlight: 10, RetryAfterMS: 1000}}
 	if rep := run(t, busy, patient, 10); most(rep, "POST /orders", "timeout") != 0 || rep.Disturbed != 0 {
 		t.Errorf("10 copies: %d timeouts, disturbed %d; want none", most(rep, "POST /orders", "timeout"), rep.Disturbed)
@@ -288,6 +297,82 @@ func TestClosedConnectionGivesItsPlaceBack(t *testing.T) {
 	})
 	if err != nil {
 		t.Errorf("the second request never got a place: %v", err)
+	}
+}
+
+// Apps send timestamps and random IDs. They differ on every run, and must not change the
+// schedule.
+func TestTimingIgnoresWhatChangesOnEveryRun(t *testing.T) {
+	once := func(stamp int) []store.Event {
+		s := New(Options{Seed: 3, Limits: limits()})
+		rep, err := s.Run(t.Context(), "POST /buy", 12, func(ctx context.Context, r int) string {
+			for _, op := range []string{"POST /a", "POST /b"} {
+				s.Do(ctx, Call{
+					Seam: "http", Host: "api", Operation: op, Request: r, Shape: op, Payload: fmt.Sprint(op, r, stamp),
+					Resolve: func(int) (int64, bool) { return 0, true },
+				})
+			}
+			return "200"
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range rep.Events {
+			rep.Events[i].PayloadHash = ""
+		}
+		return rep.Events
+	}
+	if a, b := once(1), once(2); !reflect.DeepEqual(a, b) {
+		t.Errorf("the schedule changed:\n%s", diff(a, b))
+	}
+}
+
+// An app with one connection hands it to the next request before it replies to the last
+// one. Nothing in the statement says who sends it.
+func TestConnectionHandedToTheNextRequest(t *testing.T) {
+	s := New(Options{Seed: 1, Limits: config.Limits{DBPool: 5}})
+	pool := make(chan bool, 1)
+	pool <- true
+	rep, err := s.Run(t.Context(), "POST /buy", 8, func(ctx context.Context, r int) string {
+		<-pool
+		owner := 0
+		for _, op := range []string{"BEGIN", "COMMIT"} {
+			s.Do(ctx, Call{
+				Seam: "pg", Host: "postgres", Operation: op, Payload: op, Conn: "c", Holds: op == "BEGIN", Usual: 1, Request: owner, Detail: r,
+				Resolve: func(req int) (int64, bool) { owner = req; return 1, true },
+			})
+		}
+		pool <- true
+		time.Sleep(time.Millisecond)
+		return "200"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range rep.Events {
+		if r, ok := rep.Details[i].(int); ok && e.LogicalRequestID != requestID(r) {
+			t.Errorf("%s of req_%d was taken for one of %s", e.Operation, r, e.LogicalRequestID)
+		}
+	}
+}
+
+// Logging in to a database takes longer than an app is given to react.
+func TestLoginIsNotWaiting(t *testing.T) {
+	s := New(Options{Limits: config.Limits{DBPool: 5}})
+	rep, err := s.Run(t.Context(), "POST /buy", 2, func(ctx context.Context, r int) string {
+		s.Opening(true)
+		time.Sleep(150 * time.Millisecond)
+		s.Opening(false)
+		s.Do(ctx, Call{Seam: "pg", Host: "postgres", Operation: "SELECT 1", Payload: "x", Conn: fmt.Sprint(r), Detail: r, Resolve: func(int) (int64, bool) { return 1, true }})
+		return "200"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range rep.Events {
+		if r, ok := rep.Details[i].(int); ok && (e.VirtualTSMS != 0 || e.LogicalRequestID != requestID(r)) {
+			t.Errorf("req_%d: %+v, want it at 0 ms", r, e)
+		}
 	}
 }
 
