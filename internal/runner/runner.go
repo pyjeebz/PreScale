@@ -4,6 +4,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
@@ -104,7 +105,9 @@ func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) 
 	}
 	finish := func(l level, seed int64) (Result, error) {
 		res.note(b.errorNote(l))
-		res.note(b.nearby)
+		for _, n := range append(b.nearby, r.resetNote(o.Flow)) {
+			res.note(n)
+		}
 		res.Run = r.report(o.Flow, l, seed, most, profile, time.Since(began))
 		if res.Run.Status != store.StatusFail {
 			return res, nil
@@ -131,6 +134,9 @@ func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) 
 			}
 			res.PassedUpTo = passed
 			res.note(patienceNote(l))
+			if l.once {
+				res.note(fmt.Sprintf("With %s it broke once, but not when that was run again. Something in the app varies from run to run, so a replay may pass by luck.", copiesText(l.copies)))
+			}
 			if l.status == store.StatusFail {
 				return finish(l, seed)
 			}
@@ -168,7 +174,9 @@ func (r *Runner) Replay(ctx context.Context, saved store.Run, flow store.Flow) (
 	}
 	res.note(patienceNote(l))
 	res.note(b.errorNote(l))
-	res.note(b.nearby)
+	for _, n := range append(b.nearby, r.resetNote(flow)) {
+		res.note(n)
+	}
 	res.Run = r.report(flow, l, saved.Seed, c.Multiplier, c.FaultProfile, time.Since(began))
 	res.Path, err = r.Store.SaveReplay(res.Run)
 	return res, err
@@ -196,30 +204,77 @@ func (r *Runner) warmUp(ctx context.Context, b *bench, seed int64, most int, res
 	return true, same, nil
 }
 
+// maxFlukes is how many times a search may be led astray by something that broke once.
+const maxFlukes = 3
+
 // sweep doubles the number of copies until something breaks, then narrows down to the
 // smallest number that does. It returns that level, or the largest one that passed.
+//
+// The app isn't under our control, so a result close to a limit could be luck. Under load,
+// the smallest number therefore has to break twice. If it doesn't, the search goes on
+// above it. If nothing breaks twice, the first thing that broke is still reported.
 func (r *Runner) sweep(ctx context.Context, b *bench, p plan, most int, topOnly bool) (l level, passed int, err error) {
-	sizes := []int{most}
-	if !topOnly {
-		sizes = nil
-		for n := 1; n < most; n *= 2 {
-			sizes = append(sizes, n)
-		}
-		sizes = append(sizes, most)
+	from := 1
+	if topOnly {
+		from = most
 	}
-	for _, n := range sizes {
+	var fluke level
+	flukePassed := 0
+	for flukes := 0; ; {
+		l, passed, err = r.climb(ctx, b, p, from, most, passed)
+		if err != nil {
+			return l, passed, err
+		}
+		if l.status != store.StatusFail {
+			if flukes > 0 {
+				return fluke, flukePassed, nil
+			}
+			return l, passed, nil
+		}
+		for broke := []level{l}; len(broke) > 0; broke = broke[:len(broke)-1] { // the smallest one last
+			if l, passed, err = r.narrow(ctx, b, p, &broke, passed); err != nil || l.status != store.StatusFail {
+				return l, passed, err
+			}
+			if len(p.faults) > 0 || l.copies == 1 {
+				return l, passed, nil
+			}
+			again, err := r.level(ctx, b, p, l.copies)
+			if err != nil || again.status != store.StatusPass {
+				return l, passed, err
+			}
+			if flukes++; flukes == 1 {
+				fluke, flukePassed = l, passed
+				fluke.once = true
+			}
+			if flukes == maxFlukes || l.copies == most {
+				return fluke, flukePassed, nil
+			}
+			r.say("  %d copies broke once but not twice, so looking further", l.copies)
+			passed = l.copies
+		}
+		from = min(2*passed, most)
+	}
+}
+
+// climb tries larger and larger numbers of copies until one doesn't pass.
+func (r *Runner) climb(ctx context.Context, b *bench, p plan, from, most, passed int) (l level, best int, err error) {
+	for n := from; ; n = min(2*n, most) {
 		if l, err = r.level(ctx, b, p, n); err != nil {
 			return l, passed, err
 		}
 		r.sayLevel(l)
 		if l.status != store.StatusPass {
-			break
+			return l, passed, nil
 		}
-		passed = n
+		if passed = n; n == most {
+			return l, passed, nil
+		}
 	}
-	if l.status != store.StatusFail {
-		return l, passed, nil
-	}
+}
+
+// narrow looks for the smallest number that breaks, between passed and the last of broke.
+func (r *Runner) narrow(ctx context.Context, b *bench, p plan, broke *[]level, passed int) (level, int, error) {
+	l := (*broke)[len(*broke)-1]
 	for l.copies-passed > 1 {
 		mid, err := r.level(ctx, b, p, (passed+l.copies)/2)
 		if err != nil {
@@ -229,6 +284,7 @@ func (r *Runner) sweep(ctx context.Context, b *bench, p plan, most int, topOnly 
 		switch mid.status {
 		case store.StatusFail:
 			l = mid
+			*broke = append(*broke, mid)
 		case store.StatusPass:
 			passed = mid.copies
 		default:
@@ -280,12 +336,15 @@ func (r *Runner) trials(profile string, flow store.Flow) ([][]config.Fault, erro
 	}
 	var out [][]config.Fault
 	var seen []string
-	for _, op := range operations(flow) {
+	for _, op := range operations(flow, profile) {
 		if !slices.Contains(seen, op) {
 			seen = append(seen, op)
 			f.Match = op
 			out = append(out, []config.Fault{f})
 		}
+	}
+	if len(out) == 0 {
+		return nil, usageErr("prescale amplify --faults server-error", "%s only applies to calls to outside services, and the flow only has database statements", profile)
 	}
 	return out, nil
 }
