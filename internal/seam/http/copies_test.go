@@ -33,7 +33,7 @@ func TestCopies(t *testing.T) {
 		if got := usual.Personalize(tt.text, 2); got != tt.second {
 			t.Errorf("second copy of %s is %s, want %s", tt.text, got, tt.second)
 		}
-		if got := usual.restore(tt.second, 2); got != tt.text {
+		if got := usual.Restore(tt.second, 2); got != tt.text {
 			t.Errorf("restoring %s gave %s, want %s", tt.second, got, tt.text)
 		}
 		if got := usual.Personalize(tt.text, 1); got != tt.text {
@@ -43,13 +43,13 @@ func TestCopies(t *testing.T) {
 		if tt.text == tt.second {
 			want = 0
 		}
-		if got := usual.owner("nothing here", tt.second); got != want {
+		if got := usual.Owner("nothing here", tt.second); got != want {
 			t.Errorf("owner of %s = %d, want %d", tt.second, got, want)
 		}
 	}
 	for n := range 1000 {
 		text := usual.Personalize(`{"cart":"cart_1"}`, n+1)
-		if got := usual.owner(text); got != n+1 {
+		if got := usual.Owner(text); got != n+1 {
 			t.Fatalf("owner of %s = %d, want %d", text, got, n+1)
 		}
 	}
@@ -57,15 +57,15 @@ func TestCopies(t *testing.T) {
 	chosen := NewCopies(flow, []string{"Email"})
 	form := "to=" + "ada%40example.com" + "&cart=cart_1"
 	second := chosen.Personalize(form, 2)
-	if second != "to=ada%2B0002%40example.com&cart=cart_1" || chosen.restore(second, 2) != form || chosen.owner(second) != 2 {
-		t.Errorf("form for copy 2 = %s, back = %s, owner = %d", second, chosen.restore(second, 2), chosen.owner(second))
+	if second != "to=ada%2B0002%40example.com&cart=cart_1" || chosen.Restore(second, 2) != form || chosen.Owner(second) != 2 {
+		t.Errorf("form for copy 2 = %s, back = %s, owner = %d", second, chosen.Restore(second, 2), chosen.Owner(second))
 	}
 
 	if NewCopies(flow, nil).Any() {
 		t.Error("an empty list should leave every copy identical")
 	}
 	var none *Copies
-	if none.Personalize("cart_1", 2) != "cart_1" || none.owner("cart_1-0002") != 0 || none.Any() {
+	if none.Personalize("cart_1", 2) != "cart_1" || none.Owner("cart_1-0002") != 0 || none.Any() {
 		t.Error("a nil Copies should change nothing")
 	}
 }
