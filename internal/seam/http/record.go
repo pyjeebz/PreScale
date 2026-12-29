@@ -32,6 +32,9 @@ type Recorder struct {
 	hold      time.Duration
 	transport http.RoundTripper
 
+	up    chan struct{} // closed when the app takes requests; see Ready
+	ready sync.Once
+
 	mu      sync.Mutex
 	began   time.Time // when the recorded request arrived
 	ended   bool      // it has been answered
@@ -65,7 +68,7 @@ func NewRecorder(app *url.URL, healthcheck string, llmHosts []string) *Recorder 
 	}
 	return &Recorder{
 		app: app, healthcheck: healthcheck, llmHosts: llmHosts,
-		linger: 300 * time.Millisecond, hold: 50 * time.Millisecond, transport: t, changed: make(chan struct{}, 1),
+		linger: 300 * time.Millisecond, hold: 50 * time.Millisecond, transport: t, up: make(chan struct{}), changed: make(chan struct{}, 1),
 	}
 }
 
@@ -108,9 +111,18 @@ func (r *Recorder) update(f func()) {
 	}
 }
 
-// Inbound handles requests meant for the app. It records the first one.
+// Ready says that the app takes requests now.
+func (r *Recorder) Ready() { r.ready.Do(func() { close(r.up) }) }
+
+// Inbound handles requests meant for the app. It records the first one. Our port is open
+// before the app's, so a request that comes too early is held until the app is ready.
 func (r *Recorder) Inbound() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-r.up:
+		case <-req.Context().Done():
+			return
+		}
 		record := false
 		if r.healthcheck == "" || req.URL.Path != r.healthcheck {
 			r.update(func() {
