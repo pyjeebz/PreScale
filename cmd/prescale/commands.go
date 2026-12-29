@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/pyjeebz/prescale/internal/config"
 	"github.com/pyjeebz/prescale/internal/mcp"
+	"github.com/pyjeebz/prescale/internal/prcomment"
 	"github.com/pyjeebz/prescale/internal/redact"
 	"github.com/pyjeebz/prescale/internal/report"
 	"github.com/pyjeebz/prescale/internal/runner"
@@ -152,7 +154,26 @@ func (a *app) mcp(args []string) (int, error) {
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 
 	s := &mcp.Server{Version: version, Open: func() (*runner.Runner, error) { return a.runner(*configPath) }}
-	return exitPass, s.Serve(ctx, os.Stdin, a.stdout)
+	return exitPass, s.Serve(ctx, a.stdin, a.stdout)
+}
+
+// comment turns the JSON result on stdin into Markdown for a pull request.
+func (a *app) comment(args []string) (int, error) {
+	fl := flag.NewFlagSet("comment", flag.ContinueOnError)
+	id := fl.String("id", "", "`name` that tells this comment apart from those of other checks")
+	if err := a.parse(fl, args); err != nil {
+		return 0, err
+	}
+	data, err := io.ReadAll(a.stdin)
+	if err != nil {
+		return 0, err
+	}
+	md, err := prcomment.Markdown(data, *id)
+	if err != nil {
+		return 0, usageErr("prescale amplify --json | prescale comment", "comment: %v", err)
+	}
+	fmt.Fprint(a.stdout, md)
+	return exitPass, nil
 }
 
 func (a *app) version(args []string) (int, error) {
