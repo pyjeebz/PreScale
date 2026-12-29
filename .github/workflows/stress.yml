@@ -1,0 +1,39 @@
+# Repeats some tests on one kind of machine. Start it by hand, to find out whether a test
+# that depends on timing really works there:
+#
+#   gh workflow run stress.yml -f os=macos-latest -f tests='-count 30 -run TestSameSeed ./internal/scheduler'
+name: Stress
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: The machine
+        type: choice
+        options: [ubuntu-latest, macos-latest, windows-latest]
+        default: macos-latest
+      tests:
+        description: What to give to go test -race -p 1 -parallel 1
+        type: string
+        default: -count 20 ./internal/scheduler
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - shell: bash
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          read -r -a tests <<<"$TESTS"
+          go test -race -p 1 -parallel 1 "${tests[@]}"
