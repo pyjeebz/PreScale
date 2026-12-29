@@ -1,0 +1,88 @@
+---
+title: "Check every pull request on GitHub"
+sidebarTitle: "Pull requests"
+description: "Run PreScale in GitHub Actions. The check fails when something breaks, and a comment says what broke and how to reproduce it on your machine."
+keywords: ["GitHub Actions", "CI"]
+---
+
+The PreScale action replays a recorded request on every pull request. If something breaks, the check fails, and a comment says what broke and how to reproduce it.
+
+<Warning>
+  This works once PreScale has its first release.
+</Warning>
+
+## Set it up
+
+First [record a request](/guides/your-app) and commit the `.prescale/flows` folder. Look through the recording before you do: secrets are masked, but names and emails aren't.
+
+```yaml .github/workflows/prescale.yml
+name: PreScale
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write          # so that it can comment
+
+jobs:
+  prescale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci             # whatever your app needs before it can start
+      - uses: pyjeebz/PreScale@v0.1.0
+        with:
+          args: amplify --at 50x --seed 1
+      - uses: pyjeebz/PreScale@v0.1.0
+        if: always()            # run it even if the first check failed
+        with:
+          args: amplify --faults webhook-dup --seed 1
+```
+
+Always give a seed, so that every run tests the same schedule. An inconclusive result fails the check too, because it proves nothing.
+
+## Inputs
+
+| Input | Meaning | Default |
+| --- | --- | --- |
+| `args` | An `amplify` or `replay` command with its flags, separated by spaces. Quotes have no meaning here | `amplify --at 50x --seed 1` |
+| `working-directory` | The folder with `.prescale` and `prescale.yaml` | The repository |
+| `comment` | `false` leaves pull requests alone | `true` |
+| `allow-inconclusive` | `true` lets the check pass with exit code 4 | `false` |
+| `version` | The release to install | The version after the `@`, or else the newest |
+| `binary` | A `prescale` that is already on the machine. Nothing is downloaded then | |
+| `github-token` | Used only for the comment | The job's own token |
+
+## Outputs
+
+| Output | Meaning |
+| --- | --- |
+| `status` | `pass`, `fail`, `inconclusive` or `error` |
+| `seed` | The seed. Empty if there was no result |
+| `exit-code` | [PreScale's own exit code](/reference/results#exit-codes) |
+
+## Good to know
+
+- The result is always in the job summary. GitHub never lets a pull request from a fork comment, but the check still works there.
+- A pass doesn't comment, unless there is a comment from an earlier failure to update.
+- Each check in a workflow has a comment of its own.
+- If you pin the action to a commit instead of a version, set `version` too. Otherwise it installs the newest release.
+- The action runs on Linux and macOS machines, not on Windows ones.
+- Don't use it with `pull_request_target`. That would run a stranger's code with your secrets.
+
+## Add Postgres
+
+Add a service container, and pass its address to your app:
+
+```yaml
+jobs:
+  prescale:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+```
