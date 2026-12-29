@@ -19,17 +19,22 @@ const maxText = 500
 const gap = "\u200b"
 
 // GitHub looks for @names, #numbers and web addresses after it has read the Markdown,
-// so escaping alone doesn't stop those. The rest are written as HTML entities, which
-// Markdown never reads as formatting.
+// so escaping alone doesn't stop those. The same goes for maths between two $ signs. The
+// rest are written as HTML entities, which Markdown never reads as formatting.
 var inert = strings.NewReplacer(
 	"@", "@"+gap, "#", "#"+gap, "://", ":"+gap+"//", "www.", "www"+gap+".",
 	"&", "&#38;", "<", "&#60;", ">", "&#62;", "`", "&#96;", "*", "&#42;", "_", "&#95;",
-	"[", "&#91;", "]", "&#93;", "~", "&#126;", "$", "&#36;", `\`, "&#92;", "|", "&#124;",
+	"[", "&#91;", "]", "&#93;", "~", "&#126;", "$", gap+"$", `\`, "&#92;", "|", "&#124;",
 )
 
 // plain returns s as ordinary words, on one line. Put it after other words: at the start
 // of a line, "1." or "-" would still begin a list.
-func plain(s string) string { return inert.Replace(oneLine(s)) }
+func plain(s string) string {
+	return inert.Replace(issue.ReplaceAllString(oneLine(s), "$1"+gap+"-$2"))
+}
+
+// issue is the other way to write #1.
+var issue = regexp.MustCompile(`(?i)\b(GH)-(\d)`)
 
 // code returns s as code within a line.
 func code(s string) string {
