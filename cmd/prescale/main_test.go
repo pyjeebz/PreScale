@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pyjeebz/prescale/internal/store"
+	"github.com/pyjeebz/prescale/internal/testport"
 )
 
 func runIn(dir string, args ...string) (code int, stdout, stderr string) {
@@ -46,12 +46,7 @@ func TestExitCodesAndMessages(t *testing.T) {
 
 	// PreScale's usual port may be in use on the machine that runs the tests.
 	ownPort := t.TempDir()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := fmt.Sprintf("schema_version: \"1\"\nseams: { http_proxy_port: %d }\n", l.Addr().(*net.TCPAddr).Port)
-	l.Close()
+	settings := fmt.Sprintf("schema_version: \"1\"\nseams: { http_proxy_port: %d }\n", testport.Pick(t))
 	if err := os.WriteFile(filepath.Join(ownPort, "prescale.yaml"), []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
