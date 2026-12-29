@@ -32,14 +32,19 @@ Fault profiles: load-threshold (the default, no faults), webhook-dup, timeout, d
 
 Don't raise the limits or relax the rules in prescale.yaml to get a pass, and don't delete the seed.
 
+### Databases
+
+Replays really run SQL, so the app needs a local Postgres test database. PreScale finds it through DATABASE_URL, PGHOST or .env. Set `target.reset_cmd` in prescale.yaml to a command that empties the tables the app writes to.
+
 ### JSON fields that matter
 
 status, exit_code, seed, config.breaking_concurrency, outcome.trigger, outcome.reason, passed_up_to, violations, minimal_trace_ref (the file with every event), replay_command, advice, notes. An error has status "error", error and hint.
 
 ### Rules a run can break
 
-- duplicate_side_effect: a POST or PATCH happened more often than recorded. Usual fix: one stable Idempotency-Key for every try.
+- duplicate_side_effect: a POST, a PATCH or a committed INSERT happened more often than recorded. Usual fix: one stable Idempotency-Key for every try, or a unique key in the table with ON CONFLICT DO NOTHING.
 - retry_amplification: too many tries of one call. Usual fix: wait as long as Retry-After says, and stop after 2 or 3 tries.
+- pool_starvation: requests waited too long for a database connection. Usual fix: don't call other services while a transaction is open.
 - agent_loop_runaway: a model kept asking for the same tool. Usual fix: send tool errors back to the model, and end the loop after a few failures.
 
 ## Docs
