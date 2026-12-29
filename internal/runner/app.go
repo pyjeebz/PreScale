@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/pyjeebz/prescale/internal/redact"
@@ -24,6 +24,7 @@ const (
 // process is the app under test, running with its outside calls sent to our proxy.
 type process struct {
 	cmd    *exec.Cmd
+	group  *group
 	output *tail
 	exited chan struct{} // closed when it has ended
 	err    error         // how it ended
@@ -37,13 +38,12 @@ func (r *Runner) startApp(ctx context.Context, command []string, port int, env [
 		return nil, err
 	}
 	p := &process{output: &tail{also: show}, exited: make(chan struct{})}
-	p.cmd = exec.Command(command[0], command[1:]...)
+	p.cmd = newCommand(context.WithoutCancel(ctx), command) // stop ends it
 	p.cmd.Dir, p.cmd.Env = r.Dir, env
 	p.cmd.Stdout, p.cmd.Stderr = p.output, p.output
-	// A group of its own, so that stopping "npm run dev" also stops what it started.
-	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	p.cmd.WaitDelay = time.Second
-	if err := p.cmd.Start(); err != nil {
+	var err error
+	if p.group, err = startGroup(p.cmd); err != nil {
 		return nil, envErr("", "can't start the app: %v", err)
 	}
 	go func() {
@@ -94,9 +94,30 @@ func (r *Runner) ready(ctx context.Context, addr string) bool {
 }
 
 // direct talks to the app without any proxy, and leaves redirects to the caller.
-var direct = &http.Client{
-	Transport:     &http.Transport{DisableKeepAlives: true},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+var direct = client((&net.Dialer{}).DialContext)
+
+// sender is the same for an app that is known to be up. If too many requests come at once
+// for an app's queue, Linux and macOS let the rest wait, but Windows refuses them. So ask
+// again for a while.
+var sender = client(func(ctx context.Context, network, addr string) (net.Conn, error) {
+	for deadline := time.Now().Add(stopTimeout); ; {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err == nil || !errors.Is(err, errRefused) || time.Now().After(deadline) {
+			return conn, err
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+})
+
+func client(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	return &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true, DialContext: dial},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 func waitFree(ctx context.Context, addr string) error {
@@ -120,14 +141,16 @@ func waitFree(ctx context.Context, addr string) error {
 
 // stop ends the app and everything it started: politely, then not.
 func (p *process) stop() {
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
-		_ = syscall.Kill(-p.cmd.Process.Pid, sig) // it may have gone already
+	if p.group.ask() {
 		select {
 		case <-p.exited:
-			_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL) // anything it left behind
-			return
 		case <-time.After(stopTimeout):
 		}
+	}
+	p.group.kill() // the app, or anything it left behind
+	select {
+	case <-p.exited:
+	case <-time.After(stopTimeout):
 	}
 }
 
