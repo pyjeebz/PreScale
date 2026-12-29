@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -36,8 +37,12 @@ func TestSameSeedSameAnswer(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			// Each worker has its own copy of the project, because runs share the app's port.
-			const workers = 2
+			// Each worker has its own copy of the project, because runs share the app's port. The
+			// three tests run side by side, so a small machine has no room for more than one each.
+			workers := 1
+			if runtime.GOMAXPROCS(0) >= 6 {
+				workers = 2
+			}
 			var wg sync.WaitGroup
 			var mu sync.Mutex
 			got := map[answer]int{}
