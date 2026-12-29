@@ -1,0 +1,37 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": ".",
+  "headers": [
+    {
+      "source": "/install(.sh)?",
+      "headers": [
+        { "key": "Content-Type", "value": "text/x-shellscript; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300" }
+      ]
+    },
+    {
+      "source": "/install.ps1",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=300" }
+      ]
+    }
+  ],
+  "rewrites": [
+    { "source": "/install.sh", "destination": "/install" },
+    { "source": "/_mintlify/:path*", "destination": "https://pre-scale.mintlify.site/_mintlify/:path*" },
+    { "source": "/api/request", "destination": "https://pre-scale.mintlify.site/_mintlify/api/request" },
+    { "source": "/docs", "destination": "https://pre-scale.mintlify.site/docs" },
+    { "source": "/docs/:match*", "destination": "https://pre-scale.mintlify.site/docs/:match*" },
+    { "source": "/mintlify-assets/:path+", "destination": "https://pre-scale.mintlify.site/mintlify-assets/:path+" },
+    { "source": "/dashboard", "destination": "https://prescale-dashboard.vercel.app/dashboard" },
+    { "source": "/dashboard/:path*", "destination": "https://prescale-dashboard.vercel.app/dashboard/:path*" },
+    { "source": "/r/:path*", "destination": "https://prescale-dashboard.vercel.app/dashboard/r/:path*" },
+    { "source": "/s/:path*", "destination": "https://prescale-dashboard.vercel.app/dashboard/s/:path*" },
+    { "source": "/badge/:path*", "destination": "https://prescale-dashboard.vercel.app/dashboard/badge/:path*" },
+    { "source": "/b/:path*", "destination": "https://prescale-dashboard.vercel.app/dashboard/b/:path*" }
+  ]
+}
