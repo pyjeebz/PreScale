@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/pyjeebz/prescale/internal/config"
+	"github.com/pyjeebz/prescale/internal/detector"
 	"github.com/pyjeebz/prescale/internal/redact"
 	"github.com/pyjeebz/prescale/internal/store"
 )
@@ -165,7 +166,9 @@ func (r *Runner) Replay(ctx context.Context, saved store.Run, flow store.Flow) (
 	}
 	defer b.close()
 	c := saved.Config
-	l, err := r.level(ctx, b, plan{seed: saved.Seed, limits: c.Limits, faults: c.Faults, identical: c.IdenticalCopies}, max(1, c.BreakingConcurrency))
+	p := plan{seed: saved.Seed, limits: c.Limits, faults: c.Faults, identical: c.IdenticalCopies}
+	p.starved = slices.ContainsFunc(saved.Violations, func(v store.Violation) bool { return v.Type == detector.PoolStarvation })
+	l, err := r.level(ctx, b, p, max(1, c.BreakingConcurrency))
 	if err != nil {
 		return res, err
 	}
