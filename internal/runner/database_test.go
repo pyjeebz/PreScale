@@ -17,6 +17,7 @@ import (
 	pgseam "github.com/pyjeebz/prescale/internal/seam/pg"
 	"github.com/pyjeebz/prescale/internal/seam/pg/pgtest"
 	"github.com/pyjeebz/prescale/internal/store"
+	"github.com/pyjeebz/prescale/internal/testport"
 )
 
 // takeOrder is a checkout that charges a card and adds a row. mode says how.
@@ -80,12 +81,7 @@ func recordOrder(t *testing.T, mode string, db *pgtest.Server) (*Runner, store.F
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Config.Seams.HTTPProxyPort = l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	r.Config.Seams.HTTPProxyPort = testport.Pick(t)
 	ready := make(chan bool, 1)
 	r.Config.Target.ResetCmd = "echo x >> resets"
 	r.Progress = func(format string, _ ...any) {
@@ -107,8 +103,8 @@ func recordOrder(t *testing.T, mode string, db *pgtest.Server) (*Runner, store.F
 		t.Fatal(err)
 	}
 	r.Progress = nil
-	if data, err := os.ReadFile(filepath.Join(r.Dir, "resets")); err != nil || len(data) != 2 {
-		t.Errorf("reset_cmd should run once before a recording: %q, %v", data, err)
+	if n := resets(t, r); n != 1 {
+		t.Errorf("reset_cmd ran %d times before a recording, want once", n)
 	}
 	r.Config.Target.ResetCmd = ""
 	return r, got.Flow
