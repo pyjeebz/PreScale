@@ -145,11 +145,10 @@ func TestStopsWhatTheAppStarted(t *testing.T) {
 	if res, err := amplify(t, r, flow, 2); err != nil || res.Run.Status != store.StatusPass {
 		t.Errorf("result = %+v, %v", res.Run.Status, err)
 	}
-	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", flow.Target.Port))
-	if err != nil {
-		t.Fatalf("something is still on the app's port: %v", err)
+	// It is given a moment to end, as before every new start.
+	if err := waitFree(t.Context(), testport.Addr(flow.Target.Port)); err != nil {
+		t.Error(err)
 	}
-	l.Close()
 }
 
 func TestSettingsCommandsKeepTheirQuotes(t *testing.T) {
