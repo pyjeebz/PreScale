@@ -71,6 +71,10 @@ func (s *Store) runPath(seed int64) string {
 	return filepath.Join(s.dir, strconv.FormatInt(seed, 10)+".json")
 }
 
+func (s *Store) replayPath(seed int64) string {
+	return filepath.Join(s.dir, "runs", strconv.FormatInt(seed, 10)+".json")
+}
+
 // SaveFlow masks secrets in f and writes it. It returns the file's path and the
 // saved, masked flow. f itself isn't changed.
 func (s *Store) SaveFlow(f Flow) (string, Flow, error) {
@@ -110,7 +114,7 @@ func (s *Store) SaveReplay(r Run) (string, error) {
 	if err := r.validate(); err != nil {
 		return "", err
 	}
-	path := filepath.Join(s.dir, "runs", strconv.FormatInt(r.Seed, 10)+".json")
+	path := s.replayPath(r.Seed)
 	return path, writeJSON(path, r.scrubbed(s.red))
 }
 
@@ -122,6 +126,16 @@ func (s *Store) LoadRun(seed int64) (Run, error) {
 	}
 	err := readJSON(s.runPath(seed), &r)
 	return r, wrap(err, "seed %d", seed)
+}
+
+// LoadReplay reads the newest replay of seed.
+func (s *Store) LoadReplay(seed int64) (Run, error) {
+	var r Run
+	if err := checkSeed(seed); err != nil {
+		return r, err
+	}
+	err := readJSON(s.replayPath(seed), &r)
+	return r, wrap(err, "replay of seed %d", seed)
 }
 
 // Flows lists saved flow names in alphabetical order.
