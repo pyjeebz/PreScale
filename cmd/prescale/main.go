@@ -66,6 +66,7 @@ func usageErr(hint, format string, args ...any) error {
 type app struct {
 	ctx            context.Context
 	dir            string // project folder
+	stdin          io.Reader
 	stdout, stderr io.Writer
 	json           bool
 }
@@ -73,7 +74,7 @@ type app struct {
 func main() {
 	// Ctrl-C has to stop the app under test too, so let commands finish cleanly.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	a := &app{ctx: ctx, dir: ".", stdout: os.Stdout, stderr: os.Stderr}
+	a := &app{ctx: ctx, dir: ".", stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
 	code := a.run(os.Args[1:])
 	stop()
 	os.Exit(code)
@@ -87,6 +88,7 @@ var commands = map[string]func(*app, []string) (int, error){
 	"mcp":     (*app).mcp,
 	"init":    (*app).init,
 	"version": (*app).version,
+	"comment": (*app).comment, // for the GitHub Action, so the usage text leaves it out
 }
 
 func (a *app) run(args []string) int {
