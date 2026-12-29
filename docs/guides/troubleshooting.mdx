@@ -1,0 +1,47 @@
+---
+title: "Fix common problems with PreScale"
+sidebarTitle: "Troubleshooting"
+description: "What to do when a call is missing from a recording, a run is inconclusive, a port is taken, or the app goes around PreScale to a real service."
+---
+
+PreScale's messages name the problem and usually a next step. This page explains the ones that need more than a line.
+
+## An outside call is missing from the recording
+
+Your app's HTTP client ignores the proxy settings that PreScale gives it. In Python's `aiohttp`, set `trust_env=True`. In a Go `http.Transport` of your own, set `Proxy: http.ProxyFromEnvironment`. [Which clients are caught](/reference/support#which-clients-are-caught) has the full list.
+
+Go apps also never use a proxy for `localhost`. For a service on your own machine, use a name that ends in `.localhost`, such as `http://payments.localhost:9099`. It always means your own machine.
+
+## The app connected without going through PreScale
+
+The run stops, because copies of that call would be real. Make that client use the proxy settings, as above, or switch the call off in test mode.
+
+If the address is a database, point the app at a local test database.
+
+## The result is inconclusive
+
+Nothing was proved, so don't treat it as a pass. [Why a run is inconclusive](/reference/results#why-a-run-is-inconclusive) lists each reason and what to do.
+
+The most common one after a fix is `seam_unmatched`: your app now makes a call that isn't in the recording. If you changed that on purpose, record the request again.
+
+## The webhook is turned away
+
+A signed webhook fails in a replay, because its signature is masked and the copies differ. Switch the signature check off in test mode.
+
+## A port is already in use
+
+`something is already running on port 8080` means that another program has your app's port. Often that's your app, started by hand. Stop it, or give the app another port and pass `--port`.
+
+If port 19090 is taken, set `seams.http_proxy_port` in `prescale.yaml`.
+
+## The machine is too slow
+
+`machine_too_slow` means that your app gave up on calls that PreScale wasn't holding back. Close other programs and try again. App timeouts under about 200 ms are too short to test.
+
+## The result changes between runs
+
+Check these in order:
+
+1. Give a seed. Without one, each run picks its own.
+2. If your app writes to a database, set [`target.reset_cmd`](/guides/postgres).
+3. If your app waits a random time before a retry, it can act in a different order. PreScale can't control that.
