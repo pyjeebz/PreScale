@@ -6,7 +6,7 @@ Use only the commands and flags on this page. There are no others.
 
 ### Commands
 
-- `prescale record [--port N] [--flow name] -- <command>`: starts the app and waits. Then send the app one normal request through http://127.0.0.1:19090. Run it in the background, because it waits for that request.
+- `prescale record [--port N] [--flow name] -- <command>`: starts the app and waits. Then send the app one normal request through http://127.0.0.1:19090. Run it in the background, because it waits for that request. A request that is sent too early waits until the app is ready.
 - `prescale amplify [--at 100x] [--faults name] [--seed N] [--flow name] --json`: finds the smallest number of copies that breaks a rule.
 - `prescale replay --seed N --json`: runs a saved failure against the code as it is now.
 - `prescale mcp`: the same as tools, for agents that speak MCP.
