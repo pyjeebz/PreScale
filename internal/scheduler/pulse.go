@@ -11,8 +11,9 @@ const (
 	// late is how far behind a beat has to be to count. Quiet machines are often 1 or 2 ms
 	// behind.
 	late = 5 * time.Millisecond
-	// longStall is a single delay that is enough to change the order.
-	longStall = gridMS * time.Millisecond
+	// longStall is a single delay that is enough to change what happens. One of 40 ms makes
+	// the app's own delays look a whole step of gridMS longer. Quiet machines stay under 15.
+	longStall = 30 * time.Millisecond
 	// share is the part of a run, as one in so many, that may be lost to late beats. Quiet
 	// machines stay under 5%. In tests with four times more work than processors, 1 to 5 in
 	// 100 runs had another order, and all of those had lost more than this.
