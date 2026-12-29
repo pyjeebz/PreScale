@@ -19,6 +19,7 @@ import (
 	"github.com/pyjeebz/prescale/internal/redact"
 	"github.com/pyjeebz/prescale/internal/scheduler"
 	httpseam "github.com/pyjeebz/prescale/internal/seam/http"
+	pgseam "github.com/pyjeebz/prescale/internal/seam/pg"
 	"github.com/pyjeebz/prescale/internal/store"
 )
 
@@ -34,7 +35,13 @@ type bench struct {
 	proxy    *httpseam.Proxy
 	env      []string
 	tmp      string
-	nearby   string // a note about calls that got past the proxy
+	nearby   []string // notes about calls that got past the proxy
+
+	database *pgseam.Proxy // nil if the app has none
+	shapes   func(shape string) (ms int64, times int)
+	// deep is true if the recording has a call that matters; see matters. Then a run only
+	// counts if it made one too.
+	deep bool
 }
 
 func (r *Runner) newBench(flow store.Flow) (b *bench, err error) {
@@ -50,7 +57,7 @@ func (r *Runner) newBench(flow store.Flow) (b *bench, err error) {
 	if b.headers, err = r.replayHeaders(); err != nil {
 		return b, err
 	}
-	if err = checkDatabases(os.Environ()); err != nil {
+	if err = r.checkDatabases(); err != nil {
 		return b, err
 	}
 	names := r.Config.Amplify.Vary
@@ -72,9 +79,36 @@ func (r *Runner) newBench(flow store.Flow) (b *bench, err error) {
 		}
 		b.recorded = append(b.recorded, observed(e, c.Detail))
 	}
-	b.proxy, b.env, b.tmp, err = r.openProxy("127.0.0.1:0", nil, b.player)
+	b.recorded = append(b.recorded, recordedStatements(flow)...)
+	b.deep = slices.ContainsFunc(b.recorded, func(c detector.Call) bool { return matters(c.Seam, c.Operation) })
+	if b.proxy, b.env, b.tmp, err = r.openProxy("127.0.0.1:0", nil, b.player); err != nil {
+		return b, err
+	}
+	if b.database, _, err = r.openDatabase(); err != nil {
+		return b, envErr("", "can't open a port for the database: %v", err)
+	}
+	b.shapes = statementsByShape(flow)
+	if b.database != nil {
+		b.env = append(b.env, b.database.Env()...)
+	}
 	b.env = safeEnv(b.env)
-	return b, err
+	return b, nil
+}
+
+// recordedStatements describes the recorded database statements for the detectors.
+func recordedStatements(flow store.Flow) []detector.Call {
+	var out []detector.Call
+	end := int64(0) // of the call before
+	for i, c := range flow.Calls {
+		if c.Statement != nil {
+			out = append(out, detector.Call{
+				Event: store.Event{ID: fmt.Sprintf("rec_pg_%03d", i+1), LogicalRequestID: "recorded", Seam: c.Seam, Operation: c.Statement.Operation, Status: "ok"},
+				Shape: c.Statement.Shape, Conn: "recorded", PauseMS: max(0, c.OffsetMS-end),
+			})
+		}
+		end = max(end, c.OffsetMS+c.DurationMS)
+	}
+	return out
 }
 
 // openProxy starts a proxy and returns it with the environment that sends an app's
@@ -103,6 +137,9 @@ func (b *bench) close() {
 	if b.proxy != nil {
 		b.proxy.Close()
 	}
+	if b.database != nil {
+		b.database.Close()
+	}
 	if b.tmp != "" {
 		os.RemoveAll(b.tmp)
 	}
@@ -110,8 +147,11 @@ func (b *bench) close() {
 
 func observed(e store.Event, detail any) detector.Call {
 	c := detector.Call{Event: e}
-	if d, ok := detail.(*httpseam.Detail); ok {
+	switch d := detail.(type) {
+	case *httpseam.Detail:
 		c.Shape, c.Tools = d.Shape, d.Tools
+	case *pgseam.Statement:
+		c.Shape, c.Conn, c.Holds, c.NoEffect = d.Shape, d.Conn, d.Holds, d.NoEffect()
 	}
 	return c
 }
@@ -141,6 +181,7 @@ type level struct {
 	reason string
 	report scheduler.Report
 	found  detector.Result
+	once   bool // it broke, but not a second time
 }
 
 // slowRetries is how often a level is tried again when the machine got in the way.
@@ -170,6 +211,11 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 	if err := b.player.Use(nil, nil); err != nil {
 		return scheduler.Report{}, err
 	}
+	ours := b.proxy.Ports()
+	if b.database != nil {
+		b.database.Use(nil)
+		ours = append(ours, b.database.Ports()...)
+	}
 	if err := r.reset(ctx); err != nil {
 		return scheduler.Report{}, err
 	}
@@ -183,6 +229,9 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 	if err := b.player.Use(s, copies); err != nil {
 		return scheduler.Report{}, err
 	}
+	if b.database != nil {
+		b.database.Use(&pgseam.Run{Gate: s, Owner: copies.Owner, Restore: copies.Restore, Recorded: b.shapes})
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() { // don't wait for replies from an app that has gone
@@ -192,16 +241,22 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 		case <-ctx.Done():
 		}
 	}()
-	out := watch(app, b.proxy.Ports(), cancel)
+	out := watch(app, ours, cancel)
 	trigger := b.flow.Trigger.Request
 	rep, err := s.Run(ctx, operation(trigger), n, func(ctx context.Context, request int) string {
 		return b.send(ctx, copies, request)
 	})
-	note, escaped := out.stop()
+	notes, escaped := out.stop()
 	if escaped != nil {
 		return rep, escaped
 	}
-	b.nearby = cmp.Or(b.nearby, note)
+	b.nearby = append(b.nearby, notes...)
+	for i, e := range rep.Events {
+		// The schedule let these through, but the database said no.
+		if st, ok := rep.Details[i].(*pgseam.Statement); ok && e.Status == "ok" && st.Code() != "" {
+			rep.Events[i].Status = st.Code()
+		}
+	}
 	if !app.running() {
 		err := r.crashed(app, fmt.Sprintf("the app crashed with %s, seed %d", p.with(n), p.seed))
 		if e := (*Error)(nil); errors.As(err, &e) && len(p.faults) > 0 {
@@ -252,6 +307,7 @@ func (b *bench) send(ctx context.Context, copies *httpseam.Copies, request int) 
 // judge decides between pass, fail and inconclusive. A run only passes when it reached
 // the code under test and nothing kept it from being a fair test.
 func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
+	rep.SeamReached = b.reached(rep)
 	l := level{plan: p, copies: n, report: rep}
 	deliveries := 1
 	if slices.ContainsFunc(p.faults, func(f config.Fault) bool { return f.Type == "duplicate_webhook" }) {
@@ -289,12 +345,26 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 	return l
 }
 
-// turnedAway reports whether some request got an error before the app made any call,
-// such as a 401. Saying "too busy" is different: that can be the right thing to do.
+// reached reports whether the app got to the calls that were recorded.
+func (b *bench) reached(rep scheduler.Report) bool {
+	if !b.deep {
+		return rep.SeamReached
+	}
+	return slices.ContainsFunc(rep.Events, func(e store.Event) bool {
+		if e.Direction != "outbound" || e.Status == "unmatched" || !matters(e.Seam, e.Operation) {
+			return false
+		}
+		// Any statement can run, so only one that was recorded counts.
+		return e.Seam != pgseam.Seam || slices.ContainsFunc(b.recorded, func(c detector.Call) bool { return c.Operation == e.Operation })
+	})
+}
+
+// turnedAway reports whether some request got an error before the app made any call that
+// matters, such as a 401. Saying "too busy" is different: that can be the right thing to do.
 func (b *bench) turnedAway(rep scheduler.Report) bool {
 	called := map[string]bool{}
 	for _, e := range rep.Events {
-		called[e.LogicalRequestID] = called[e.LogicalRequestID] || e.Direction == "outbound"
+		called[e.LogicalRequestID] = called[e.LogicalRequestID] || e.Direction == "outbound" && (!b.deep || matters(e.Seam, e.Operation))
 	}
 	normal := strconv.Itoa(b.flow.Trigger.Response.Status)
 	for _, e := range rep.Events {
@@ -345,10 +415,19 @@ func operation(req store.Request) string {
 	return req.Method + " " + path
 }
 
-func operations(flow store.Flow) []string {
+// operations lists the recorded calls that a built-in fault profile is tried on.
+func operations(flow store.Flow, profile string) []string {
 	var out []string
 	for _, c := range flow.Calls {
-		out = append(out, operation(c.Request))
+		switch {
+		case c.Statement == nil:
+			out = append(out, operation(c.Request))
+		case profile == "disconnect" || profile == "server-error":
+			// The others are about services. And a failed read has nothing to do twice.
+			if op := c.Statement.Operation; op == "COMMIT" || matters(c.Seam, op) {
+				out = append(out, op)
+			}
+		}
 	}
 	return out
 }
