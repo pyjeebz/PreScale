@@ -1,0 +1,67 @@
+---
+title: "Test an app that uses Postgres"
+sidebarTitle: "Postgres"
+description: "PreScale runs your SQL for real against a local test database, in an order the seed decides, and finds duplicate rows and starved connection pools."
+keywords: ["database", "connection pool", "transactions", "duplicate rows"]
+---
+
+PreScale sits between your app and its Postgres database, and decides which statement goes next. The SQL really runs, so constraints, transactions and rollbacks behave as they always do.
+
+<Steps>
+  <Step title="Use a local test database">
+    Copies really write to it. PreScale refuses an address on the internet.
+
+    It finds the address in `DATABASE_URL`, `PGHOST` or any variable with a `postgres://` address, in your terminal or in the app's `.env` file. Your app gets the same address with only the host and port changed.
+  </Step>
+  <Step title="Say how to empty the tables">
+    PreScale runs `target.reset_cmd` before a recording and before each attempt. Without it, rows from the last run can change the next one.
+
+    <Tabs>
+      <Tab title="Linux and macOS">
+        ```yaml prescale.yaml
+        schema_version: "1"
+        target:
+          reset_cmd: psql "$DATABASE_URL" -c "TRUNCATE orders"
+        ```
+      </Tab>
+      <Tab title="Windows">
+        ```yaml prescale.yaml
+        schema_version: "1"
+        target:
+          reset_cmd: psql "%DATABASE_URL%" -c "TRUNCATE orders"
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+  <Step title="Record and look for failures">
+    ```bash
+    prescale record --port 3000 -- npm start
+    prescale amplify --faults webhook-dup   # duplicate rows
+    prescale amplify --at 60x               # starved connection pools
+    ```
+  </Step>
+</Steps>
+
+## Duplicate rows
+
+A row only counts once it is committed. An insert that was rolled back, or that `ON CONFLICT DO NOTHING` turned away, isn't a duplicate.
+
+The usual fix is a unique key in the table with `ON CONFLICT DO NOTHING`. Checking for the row first isn't enough: two requests can both check before either one inserts.
+
+## Starved connection pools
+
+Requests queue when every connection is taken. That often happens when a transaction stays open during a slow call to another service:
+
+```console
+One request waited 525 ms for a database connection. The limit is 500 ms. Others were holding theirs during POST /v1/charges.
+```
+
+Make the outside call before the transaction starts or after it ends.
+
+By default, 10 transactions can be open at once, and a wait over 500 ms breaks the rule. Change them with `seams.postgres.max_pool_size` and `invariants.max_pool_wait_ms`. A search with 60 copies takes about 15 seconds, because your app's own waiting runs in real time.
+
+## Limits
+
+- Postgres is the only database that PreScale controls. Your app can use others, but those calls aren't put in order.
+- An app that builds its address from settings such as `DB_HOST` connects past PreScale. On Linux and Windows, a note says so. Set `DATABASE_URL` or `PGHOST` instead.
+- A change made inside a database function shows up as a read, such as `SELECT place_order`.
