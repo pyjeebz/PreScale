@@ -102,10 +102,17 @@ type Call struct {
 	Host      string // limits apply per host
 	Operation string // such as "POST /v1/orders"
 	Payload   string // hash of the request; the same hash means the same call again
+	// Shape is the same hash with IDs, dates and numbers blanked out. The time a call takes
+	// is drawn from it, because an app may send a new timestamp or random ID on every run.
+	Shape string
 
 	// Request is the logical request that made the call, when the seam can tell from
 	// the call itself. Zero lets the scheduler work it out.
 	Request int
+
+	// Usual is how often one request makes this call, going by the recording. Zero means
+	// that isn't known.
+	Usual int
 
 	// Conn is the database connection a statement uses, and Holds says whether that
 	// connection is still inside a transaction afterwards. Together they decide who has a
@@ -147,7 +154,8 @@ type Scheduler struct {
 	threads []*thread
 	current *thread         // the thread that was last given something
 	waiting bool            // settle is waiting for current to react
-	react   time.Duration   // the longest the app has taken to react so far
+	reacted []time.Duration // how long the app took to react, the last few times
+	opening int             // database connections being opened right now
 	hasty   bool            // the app retries at once after a 429
 	quiet   map[string]bool // situations in which the app went quiet
 	live    int
@@ -214,6 +222,7 @@ type message struct {
 	status  string
 
 	host, conn string // a connection that closed
+	opening    int    // 1 when a connection starts to open, -1 when it has
 }
 
 type kind int
@@ -257,6 +266,7 @@ func (s *Scheduler) draw(names ...string) uint64 {
 // Do hands a call to the scheduler and waits for the answer. Seams call it from as
 // many goroutines as the app has calls. ctx ends when the app gives up on the call.
 func (s *Scheduler) Do(ctx context.Context, c Call) Answer {
+	c.Shape = cmp.Or(c.Shape, c.Payload)
 	cl := &call{Call: c, arrived: time.Now(), reply: make(chan Answer, 1)}
 	select {
 	case s.in <- message{call: cl}:
@@ -434,7 +444,11 @@ func (s *Scheduler) settle(ctx context.Context) error {
 	patience := time.Duration(th.slack()) * time.Millisecond
 	situation := s.situation(th)
 	if s.quiet[situation] {
-		patience = min(patience, max(8*s.react, 5*time.Millisecond))
+		least := 5 * time.Millisecond
+		if !th.acted {
+			least *= 2 // or a hiccup could make the app queue two requests the other way round
+		}
+		patience = min(patience, max(8*s.pace(), least))
 	}
 	if th.open > 0 {
 		patience = 5 * s.opts.Quiet // probably just waiting for its other calls
@@ -443,10 +457,21 @@ func (s *Scheduler) settle(ctx context.Context) error {
 	reacted := false
 	refused := th.refused
 	for {
-		open, done := th.open, th.done
+		open, done, opening := th.open, th.done, s.opening
 		got, err := s.receive(ctx, deadline)
 		if err != nil {
 			return err
+		}
+		if s.opening > 0 && time.Since(th.sinceR) < s.opts.Stall {
+			deadline = time.Now().Add(patience)
+			continue
+		}
+		if opening > 0 {
+			began = time.Now() // the login doesn't say how quick the app is
+			deadline = began.Add(patience)
+			if !got {
+				continue
+			}
 		}
 		if !got {
 			if th.open > 0 {
@@ -460,7 +485,7 @@ func (s *Scheduler) settle(ctx context.Context) error {
 			now := time.Now()
 			s.hasty = s.hasty || refused && th.open > open
 			if !reacted {
-				s.react = max(s.react, now.Sub(began))
+				s.reacted = append(s.reacted[max(0, len(s.reacted)-31):], now.Sub(began))
 			}
 			reacted = true
 			if !th.done && !s.opts.Parallel {
@@ -533,6 +558,9 @@ func (s *Scheduler) resume(th *thread) {
 // handle notes something the app did and queues it at the virtual time it happened.
 func (s *Scheduler) handle(m message) {
 	switch {
+	case m.opening != 0:
+		s.opening += m.opening
+
 	case m.conn != "":
 		if h := s.hosts[m.host]; h != nil && h.pool[m.conn] {
 			s.leave(h, m.conn)
@@ -576,7 +604,7 @@ func (s *Scheduler) handle(m message) {
 		c.th = th
 		th.acted, th.running = true, th.running && s.hasSlowCall(th)
 		th.open++
-		th.sent[c.Payload]++
+		th.sent[c.Shape]++
 		th.failed = ""
 		heap.Push(&s.queue, &event{at: at, kind: kindArrive, th: th, call: c})
 	}
@@ -607,7 +635,10 @@ func (s *Scheduler) heldUp(th *thread) bool {
 	if !th.running || th.failed != "" || th == s.current || s.current == nil {
 		return false
 	}
-	return time.Since(s.current.sinceR) < max(8*s.react, 5*time.Millisecond)
+	if !th.acted {
+		return true // see when
+	}
+	return time.Since(s.current.sinceR) < max(8*s.pace(), 5*time.Millisecond)
 }
 
 // when returns the virtual time of something th just did.
@@ -669,6 +700,11 @@ func (s *Scheduler) owner(c *call) *thread {
 	case best == nil:
 		return cur
 	case cur.done, cur.open > 0 && !s.opts.Parallel:
+		return best
+	case c.Usual > 0 && cur.sent[c.Shape] >= c.Usual && cur.failed == "" && best.failed == "":
+		// It has made this call as often as it should. When it hands its database connection
+		// to a request that was waiting for one, that one's first statement can get here
+		// before its own reply does.
 		return best
 	case !retries(best):
 		return cur
@@ -750,6 +786,28 @@ func (s *Scheduler) Release(hostName, conn string) {
 	}
 }
 
+// Opening says that the app started to open a database connection, or is done with that.
+// Logging in takes a while, and the app is busy with it, not waiting for something else.
+func (s *Scheduler) Opening(started bool) {
+	m := message{opening: -1}
+	if started {
+		m.opening = 1
+	}
+	select {
+	case s.in <- m:
+	case <-s.over:
+	}
+}
+
+// pace is the longest the app has taken to react lately. The first request to a cold app
+// can be slow, and shouldn't count for the rest of the run.
+func (s *Scheduler) pace() time.Duration {
+	if len(s.reacted) == 0 {
+		return 0
+	}
+	return slices.Max(s.reacted)
+}
+
 // serve works out the answer to a call that has got through to the service.
 func (s *Scheduler) serve(c *call, h *host) {
 	req := requestID(c.th.request)
@@ -789,7 +847,7 @@ func (s *Scheduler) serve(c *call, h *host) {
 		least = minQueryMS
 	}
 	base := min(max(recorded, least), maxLatencyMS)
-	base += int64(s.draw("latency", req, c.Operation, c.Payload, strconv.Itoa(c.th.sent[c.Payload])) % uint64(base/5+1))
+	base += int64(s.draw("latency", req, c.Operation, c.Shape, strconv.Itoa(c.th.sent[c.Shape])) % uint64(base/5+1))
 	extra := int64(0)
 	if l := s.opts.Limits; l.SlowAbove > 0 && h.inFlight > l.SlowAbove && c.Conn == "" {
 		extra = int64(h.inFlight-l.SlowAbove) * int64(l.SlowStepMS)
