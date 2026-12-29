@@ -1,0 +1,59 @@
+---
+title: "Use PreScale with a coding agent"
+sidebarTitle: "Coding agents"
+description: "Give Claude Code, Codex or another MCP client four tools to find a concurrency bug, see how it happened, and prove that a fix works."
+keywords: ["MCP", "Claude Code", "Codex", "Cursor"]
+---
+
+`prescale mcp` lets a coding agent do the whole loop: find a failure, read how it happened, fix the code, and replay the same failure to prove the fix. It works over MCP, on your machine, with no account.
+
+## Connect it
+
+Start your agent in your project's folder.
+
+<CodeGroup>
+
+```bash Claude Code
+claude mcp add prescale -- prescale mcp
+```
+
+```bash Codex
+codex mcp add prescale -- prescale mcp
+```
+
+```json Other programs
+{ "mcpServers": { "prescale": { "command": "prescale", "args": ["mcp"] } } }
+```
+
+</CodeGroup>
+
+`prescale` has to be on your `PATH`. Otherwise, use its full path.
+
+<Note>
+  A run can take two minutes, and Codex stops waiting after one. Set `tool_timeout_sec = 180` for this server in Codex.
+</Note>
+
+## The tools
+
+| Tool | What it does |
+| --- | --- |
+| `prescale_list_flows` | Lists what is recorded, and the saved failures |
+| `prescale_amplify` | Looks for the smallest number of copies that breaks a rule |
+| `prescale_inspect_seed` | Shows how a saved failure happened, step by step |
+| `prescale_replay` | Runs a saved failure against the code as it is now |
+
+Record at least one request first. An agent can do that in a terminal, as described in [Test your own app](/guides/your-app).
+
+## What to ask
+
+```text
+Use PreScale to look for concurrency and retry bugs in the checkout flow.
+If you find one, fix the code and replay the same seed.
+Only call it fixed if the replay passes. Inconclusive is not a pass.
+```
+
+Results start with a verdict in plain words, so an agent can't mistake an inconclusive run for a fix.
+
+## Without MCP
+
+An agent that works in a terminal can use the same commands with `--json`. Point it to [llms.txt](https://prescale.dev/llms.txt), a short page written for agents, with every command, exit code and rule.
