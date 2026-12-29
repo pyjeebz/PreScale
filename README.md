@@ -32,7 +32,7 @@ The seed is the useful part. It brings back the same failure every time, so you 
 
 ## Try it
 
-You need Go 1.26 or later. There is no packaged release yet, so build it from source:
+You need Go 1.26 or later, because the example is built from source:
 
 ```bash
 git clone https://github.com/pyjeebz/PreScale && cd PreScale
@@ -73,6 +73,16 @@ PASS  seed 4819  11 copies at once  (0.5s)
 ```
 
 The storm is gone. The note is honest about what's left: one customer still sees an error, because the shop gives up without waiting.
+
+## Install it
+
+There is no release yet, so build it as above. Once there is one, this installs it on Linux and macOS, and in WSL2 on Windows:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.sh | sh
+```
+
+It checks the download and puts `prescale` in `~/.local/bin`. It never uses `sudo`. Set `PRESCALE_INSTALL_DIR` to choose another folder, or `PRESCALE_VERSION` for an older release.
 
 ## Use it on your own app
 
@@ -161,6 +171,37 @@ Other programs take the same thing as JSON, in a file such as `.mcp.json`:
 
 `prescale` has to be on your `PATH`; otherwise use its full path. A run can take two minutes and Codex stops waiting after one, so set `tool_timeout_sec = 180` for it. Agents that work in a terminal can use `--json` and [docs/llms.txt](docs/llms.txt) instead.
 
+## Use it on pull requests
+
+Commit `.prescale/flows`, and GitHub can check every pull request. This works once there is a release:
+
+```yaml
+name: PreScale
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write          # so that it can comment
+
+jobs:
+  prescale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci             # whatever your app needs before it can start
+      - uses: pyjeebz/PreScale@v0.1.0
+        with:
+          args: amplify --at 50x --seed 1
+      - uses: pyjeebz/PreScale@v0.1.0
+        if: always()            # run it even if the first check failed
+        with:
+          args: amplify --faults webhook-dup --seed 1
+```
+
+If something breaks, the check fails, and a comment says what broke and how to reproduce it. The next run updates that comment. Always give a seed, so that every run tests the same schedule.
+
+An inconclusive result fails the check too, because it proves nothing. All the settings are in [docs/reference.md](docs/reference.md#the-github-action).
+
 ## Privacy
 
 - Everything stays on your machine. PreScale has no account, no server and no telemetry.
@@ -173,3 +214,7 @@ Other programs take the same thing as JSON, in a file such as `.mcp.json`:
 
 - **Not a load tester.** It doesn't measure speed or capacity. Use k6 or similar for that.
 - **Not a full simulation.** It controls what happens at the edges of your app: which outside call is answered when, and how. It doesn't control your app's own threads, clock or random numbers. An app that waits a random time before a retry can still act in a different order.
+
+## Licence
+
+[MIT](LICENSE). The program also contains code from Go and from a YAML library, under [their own licences](THIRD_PARTY_NOTICES.md).
