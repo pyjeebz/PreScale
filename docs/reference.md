@@ -1,0 +1,199 @@
+# PreScale reference
+
+Start with the [README](../README.md) if you're new. This page lists everything.
+
+## Commands
+
+Every command except `mcp` takes `--json`. Every command that reads settings takes `--config <file>`; without it, PreScale uses `prescale.yaml` if there is one.
+
+### `prescale record [--port N] [--flow name] -- <command>`
+
+Starts the app, waits for one request on PreScale's port (19090), passes it on, and saves it with the calls it caused. A reply of 400 or above isn't saved.
+
+| Flag | Meaning | Default |
+| --- | --- | --- |
+| `--port` | The port the app listens on | From `target.base_url`, so 8080 |
+| `--flow` | A name for the recording | From the request's path: `/api/orders` becomes `api-orders` |
+
+Everything after `--` is the command that starts the app. It can be left out if `target.start_cmd` is set.
+
+### `prescale amplify [--at 100x] [--faults name] [--seed N] [--flow name]`
+
+Looks for the smallest number of copies that breaks a rule. It doubles the number until something breaks, then narrows it down. The app is started fresh for each attempt.
+
+| Flag | Meaning | Default |
+| --- | --- | --- |
+| `--at` | Try up to this many copies at once, from `1x` to `1000x` | `amplify.default_multiplier`; 1 with a fault profile |
+| `--faults` | A fault profile | `amplify.fault_profile` |
+| `--seed` | Fixes the schedule | Random, and printed |
+| `--flow` | The recording to use | The only one, or `flow` in the settings |
+
+### `prescale replay --seed N`
+
+Runs a saved failure again against the code as it is now, with the limits and faults it was found with, even if `prescale.yaml` has changed since.
+
+### `prescale mcp`
+
+Serves four tools to a coding agent over stdin and stdout: `prescale_list_flows`, `prescale_amplify`, `prescale_replay` and `prescale_inspect_seed`. It works with MCP versions 2025-06-18, 2025-11-25 and 2026-07-28. Only one run goes at a time. A run stops when the agent cancels it, when it takes longer than `max_seconds` (120 unless the agent asks for more), or when the agent's program ends.
+
+### `prescale init` and `prescale version`
+
+`init` writes a starter `prescale.yaml` and never overwrites one. `version` prints the version.
+
+## Exit codes
+
+| Code | Status | What to do |
+| --- | --- | --- |
+| 0 | `pass` | Every rule held |
+| 1 | `fail` | Read the violation, fix the code, replay the seed |
+| 2 | `error` | Fix the command or the settings |
+| 3 | `error` | The app crashed or can't be reached. Check that it starts |
+| 4 | `inconclusive` | Nothing was proved. See the reasons below |
+
+## Fault profiles
+
+`load-threshold` is the default. It causes no faults: the pretend services only enforce `limits`.
+
+| Built in | What goes wrong |
+| --- | --- |
+| `webhook-dup` | The recorded request is delivered twice |
+| `timeout` | One outside call gets its answer very late. The service did the work |
+| `disconnect` | One outside call loses its connection |
+| `rate-limit` | One kind of outside call always gets a 429 |
+| `server-error` | One kind of outside call always gets a 500 |
+
+All but the first are tried on each recorded call in turn. The result names the call that broke something.
+
+You can add your own under `faults`. Each fault has:
+
+| Key | Meaning |
+| --- | --- |
+| `type` | `timeout`, `status_429`, `status_500`, `latency`, `disconnect`, `duplicate_webhook` or `db_pause` |
+| `match` | The start of the call it applies to, such as `POST /v1/orders`. Empty means every call |
+| `call` | Which matching call of each request, counting from 1. 0 means all of them |
+| `delay_ms` | How long, for `timeout`, `latency` and `db_pause` |
+
+`db_pause` does nothing yet, because PreScale can't control a database yet. A run with it is inconclusive.
+
+## Settings
+
+Everything in `prescale.yaml` is optional except `schema_version`. This file shows every key with its default, unless a comment says otherwise. A key PreScale doesn't know is an error, so a typo can't switch a check off.
+
+```yaml
+schema_version: "1"
+flow: checkout                  # example; by default, the only recording there is
+
+target:
+  base_url: "http://127.0.0.1:8080"
+  start_cmd: "npm start"        # example; by default, the command that was recorded
+  healthcheck: "/healthz"       # example; by default, the app is ready once its port is open
+  reset_cmd: "./reset-db.sh"    # example; runs before every attempt
+  replay_headers:               # example; filled in from your environment, never saved
+    authorization: "Bearer ${TEST_TOKEN}"
+
+seams:
+  http_proxy_port: 19090        # where record waits for your request
+  llm_upstream_match: [api.openai.com, api.anthropic.com]
+  postgres:
+    listen_port: 15432          # not used yet
+    max_pool_size: 10           # not used yet
+
+amplify:
+  default_multiplier: 100
+  seed_budget: 1                # how many seeds to try before calling it a pass
+  fault_profile: load-threshold
+  vary: [cart_id]               # example; the default is the list below
+
+limits:                         # what each pretend service allows; 0 means no limit
+  max_in_flight: 10             # one more call at once than this gets a 429
+  rpm: 0                        # calls per minute
+  retry_after_ms: 1000          # what a 429 asks the app to wait
+  slow_above: 8                 # with more calls at once than this, answers slow down
+  slow_step_ms: 20              # by this much for each extra call
+
+faults:                         # example
+  late-orders:
+    - { type: timeout, match: "POST /v1/orders", call: 1, delay_ms: 5000 }
+
+invariants:
+  max_retry_amplification: 3    # tries of one call before it counts as a storm
+  allow_duplicate_side_effects: false
+  ignore_duplicates: ["POST /v1/logs"]   # example; calls that may repeat
+  max_pool_wait_ms: 500         # not used yet
+  max_agent_repeated_tool_calls: 3
+
+redact:                         # extra names to mask
+  headers: [x-internal-user]    # example
+  json_fields: [email]          # example
+```
+
+**`amplify.vary`.** Unless you set it, these fields differ between copies: `idempotency_key`, `id`, `uuid`, `guid`, `cart_id`, `order_id`, `checkout_id`, `payment_id`, `transaction_id`, `request_id`, `x_request_id`, `event_id`, `message_id`, `session_id`, `conversation_id`, `thread_id` and `job_id`. If the app turns the new IDs away, all copies are sent the same, and a note says so. An empty list makes them all the same.
+
+**AI services.** A call counts as an AI call if its host is in `llm_upstream_match`, or if its path ends in `/v1/messages`, `/chat/completions` or `/v1/responses`.
+
+## The rules
+
+| Violation | It broke the rule because |
+| --- | --- |
+| `duplicate_side_effect` | A POST or PATCH happened more often than in the recording. Repeats with the same `Idempotency-Key` count once |
+| `retry_amplification` | One request tried the same call more than `max_retry_amplification` times, and some tries failed |
+| `agent_loop_runaway` | The model was led to ask for the same tool with the same input more than `max_agent_repeated_tool_calls` times |
+
+## Why a run is inconclusive
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `seam_unmatched` | The app made a call that isn't in the recording, or none at all | If the change was on purpose, record again |
+| `early_error` | The app turned the request away before calling anything | For a login, set `target.replay_headers`. If IDs are looked up, set `amplify.vary` |
+| `fault_not_triggered` | The call that should have failed was never made | Check whether the route changed, or record again |
+| `machine_too_slow` | The app gave up on calls that PreScale wasn't holding back | Close other programs and try again. App timeouts under about 200 ms are too short to test |
+
+`limit_not_reached` can come with a pass. The app stayed under every limit. After a fix, that is a real pass.
+
+## The JSON result
+
+`amplify --json` and `replay --json` print one object. The MCP tools return the same, with a `verdict` in words on top.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `pass`, `fail` or `inconclusive` |
+| `exit_code` | The same as the command's |
+| `seed`, `flow_name` | What was run |
+| `config.breaking_concurrency` | The smallest number of copies that breaks, or 0 |
+| `config.multiplier`, `config.fault_profile`, `config.limits`, `config.faults` | What was asked for |
+| `config.identical_copies` | Whether all copies had the recorded IDs |
+| `outcome.trigger` | `load`, `fault(<type>)`, or `none` when it breaks by itself |
+| `outcome.reason` | Explains an inconclusive run, and some passes |
+| `outcome.seam_reached` | Whether the app made its outside calls |
+| `outcome.limit_tripped` | Whether a pretend service said "too many" |
+| `outcome.peak_in_flight` | The most calls at once to one service |
+| `outcome.min_failing_concurrency` | Always equal to `config.breaking_concurrency` |
+| `passed_up_to` | The largest number of copies that passed |
+| `summary` | Totals: `total_logical_requests`, `total_seam_calls`, `max_retry_factor`, `duplicate_side_effects`, `pool_starvation_events` |
+| `violations` | Each has `id`, `type`, `severity`, `seam`, `operation`, `logical_request_id`, `event_ids`, `message` and `recovery_hint` |
+| `minimal_trace_ref` | The file with every event |
+| `replay_command` | How to run it again |
+| `advice`, `notes` | What it means, and other things worth knowing |
+| `duration_ms`, `prescale_version`, `schema_version` | About the run itself |
+
+When there is no result, the object has `status` set to `error`, with `exit_code`, `error` and often a `hint`.
+
+## Files
+
+| File | What it is | Commit it? |
+| --- | --- | --- |
+| `.prescale/flows/<name>.json` | A recording, with secrets masked | Yes, if others should run it. Look through it first |
+| `.prescale/<seed>.json` | A failure, with every event in order | Yes, to keep it as a test |
+| `.prescale/runs/<seed>.json` | The newest replay of a seed | No |
+
+In an event, `virtual_ts_ms` is simulated time, and `status` is `ok`, `429`, `500`, `disconnect` or `timeout`. A `timeout` means the app stopped waiting, though the service did the work.
+
+## Known gaps
+
+- Only HTTP servers can be tested. Put a script or an agent behind a route.
+- WebSockets, gRPC and other HTTP/2-only services aren't supported.
+- On macOS, Go apps ignore the certificate setting, so their HTTPS calls fail while recording. PreScale also can't notice calls that get past it there.
+- On Linux, a call that gets past PreScale to a service on the same machine can be too quick to notice.
+- A signed webhook is turned away in a replay, because the signature is masked and the copies differ. Switch the check off in test mode.
+- A login route itself can't be replayed, because the password in its body is masked.
+- One request or response can be up to 10 MB.
