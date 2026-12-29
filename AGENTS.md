@@ -45,7 +45,7 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never decide a fault by chance.** Derive it from the seed and the identity of the call, not from the order of random draws. Otherwise a fix that adds one call shifts every later fault.
 - **Never order releases by goroutine timing.** Use `(virtual_ts_ms, seq)`. `seq` is given out when an event is processed. Ties are broken by a seeded rank, never by what arrived first.
 - **Never trust a run with `Disturbed` above 0.** The machine was too slow for the app's own timeout. Run it again, and call it inconclusive if that keeps happening.
-- **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through.
+- **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux, which stops the run. Never turn either into a warning.
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it.
 - **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
 - **No telemetry.**
@@ -65,10 +65,14 @@ internal/detector/             duplicates, retry storms and runaway agents
 internal/scheduler/            decides when each call is answered, and how
 internal/seam/http/            the proxy: records calls, then answers them from the recording
 internal/seam/llm/             AI provider errors and tool calls
+internal/report/               the JSON result, shared by --json and MCP
+internal/mcp/                  the MCP server and its four tools
+internal/prcomment/            turns a JSON result into a pull request comment
+docs/                          reference.md for people, llms.txt for agents
 examples/buggy-checkout-agent/ the example app with three planted bugs
 ```
 
-Coming: `internal/mcp`, `internal/seam/pg`, `docs/llms.txt`.
+Coming: `internal/seam/pg`, and the GitHub Action that will use `internal/prcomment`.
 
 ## How the order stays the same
 
@@ -78,11 +82,12 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 
 - A Go app never uses a proxy for `localhost`, so its calls to other services on this machine are missed. Names ending in `.localhost` work.
 - On macOS, Go apps ignore `SSL_CERT_FILE`, so their HTTPS calls fail while recording.
-- Node needs 22.21 or later for its `fetch` to use the proxy.
+- Python's `aiohttp` ignores the proxy without `trust_env=True`. So do an `httpx` client with a transport of its own and a Go `http.Transport` without `Proxy: http.ProxyFromEnvironment`.
+- A call that skips the proxy is noticed on Linux only, and one to a service on the same machine can be too quick to see.
 - WebSockets, HTTP/2-only services and gRPC aren't supported.
 - A webhook with a signature is turned away, because the signature is masked and the copies differ. Switch the check off in test mode.
 - Secrets in a request's body are masked, so a login route itself can't be replayed.
-- PreScale refuses a database address outside this machine or network, and replaces paid services' keys. It only looks at environment variables, not at a `.env` file the app reads by itself.
+- PreScale refuses a database address outside this machine or network, and replaces paid services' keys. For an address the app reads from its own `.env` file, it notices the connection instead, on Linux only.
 - A local database keeps what replays write to it. Set `target.reset_cmd`.
 - An app that waits a random time before a retry can still act in a different order.
 
@@ -95,7 +100,7 @@ Do these in order. Don't start one until the one before it passes.
 - [x] 3. Scheduler, HTTP seam and LLM seam
 - [x] 4. `record`, `amplify` and `replay`, with the duplicate, retry and agent-loop detectors
 - [x] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types (`TestSameSeedSameAnswer`)
-- [ ] 6. MCP server, README and `docs/llms.txt`
+- [x] 6. MCP server, README and `docs/llms.txt`
 - [ ] 7. Postgres seam and GitHub Action
 
 ## Check your work
