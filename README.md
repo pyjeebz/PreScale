@@ -108,7 +108,11 @@ target:
     authorization: "Bearer ${TEST_TOKEN}"
 ```
 
-**Databases.** PreScale doesn't control your database yet. Replays really write to it, so use a local test database, and set `target.reset_cmd` to clean it before each run. A database address on the internet is refused.
+**Postgres.** PreScale also sits between your app and its Postgres database. Statements really run, one at a time, in an order the seed decides. It finds the address in `DATABASE_URL`, `PGHOST` or any variable with a `postgres://` address, in your terminal or in the app's `.env` file.
+
+- Use a local test database. An address on the internet is refused, because copies would really write to it.
+- Set `target.reset_cmd` to a command that empties the tables, such as `psql "$DATABASE_URL" -c "TRUNCATE orders"`. PreScale runs it before a recording and before each attempt. Otherwise rows from the last run can change the next one.
+- Other databases aren't controlled. The app can use them, and the same advice applies.
 
 **Copies.** Copy 1 is your recorded request. In the others, IDs such as `cart_id` get a number on the end, so they are different customers. Choose the fields with `amplify.vary`.
 
@@ -136,6 +140,9 @@ There are two kinds of run:
 | `duplicate_side_effect` | The answer was late, the app tried again, and now there are two orders |
 | `retry_amplification` | One busy moment turns into twelve times the traffic |
 | `agent_loop_runaway` | A tool fails, nobody tells the model, and it asks for the same tool 25 times |
+| `pool_starvation` | Requests queue for a database connection, because others hold theirs while waiting for a payment |
+
+A row only counts once it is committed. An insert that was rolled back, or that `ON CONFLICT` turned away, isn't a duplicate.
 
 ## Use it with a coding agent
 
@@ -158,6 +165,7 @@ Other programs take the same thing as JSON, in a file such as `.mcp.json`:
 
 - Everything stays on your machine. PreScale has no account, no server and no telemetry.
 - Passwords, tokens, cookies and API keys are masked before anything is saved. Names, emails and other ordinary data are **not** masked, so record with made-up customers or add fields under `redact`.
+- SQL is saved without its values.
 - During replays, keys for paid services in your app's environment are swapped for stand-ins.
 - Recordings are in `.prescale/flows` and failures in `.prescale/<seed>.json`. Commit them if you want teammates and CI to replay them. `.prescale/runs` is scratch data.
 
