@@ -40,6 +40,12 @@ func runTestApp(mode string) {
 		case mode == "crash":
 			fmt.Println("panic: nil cart for token=hunter2")
 			os.Exit(3)
+		case mode == "sneaky":
+			// A transport made by hand ignores the proxy settings.
+			c := http.Client{Transport: &http.Transport{}}
+			if resp, err := c.Post("http://"+os.Getenv("SNEAK_TO"), "", nil); err == nil {
+				resp.Body.Close()
+			}
 		}
 		resp, err := http.Post("http://api.localhost/v1/sales?key="+os.Getenv("SHOP_KEY"), "application/json", strings.NewReader(string(body)))
 		if err != nil {
@@ -49,6 +55,11 @@ func runTestApp(mode string) {
 		defer resp.Body.Close()
 		w.WriteHeader(resp.StatusCode)
 	})
+	if mode == "database" {
+		if _, err := net.Dial("tcp", os.Getenv("SNEAK_TO")); err != nil {
+			os.Exit(1)
+		}
+	}
 	fmt.Fprintln(os.Stderr, http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil))
 	os.Exit(1)
 }
@@ -149,6 +160,22 @@ func TestCrashIsAnEnvironmentError(t *testing.T) {
 	}
 	if strings.Contains(e.Msg, "hunter2") {
 		t.Errorf("the app's output wasn't masked: %s", e.Msg)
+	}
+}
+
+func TestNothingToTest(t *testing.T) {
+	r, flow := setup(t, "plain", nil)
+	flow.Calls = nil
+	r.Config.Target.ResetCmd = "touch started"
+	for _, faults := range []string{"", "timeout", "webhook-dup"} {
+		_, err := r.Amplify(context.Background(), AmplifyOptions{Flow: flow, Most: 2, Faults: faults})
+		var e *Error
+		if !errors.As(err, &e) || e.Kind != Usage || !strings.Contains(e.Msg, "no outside calls") {
+			t.Errorf("faults %q: %v", faults, err)
+		}
+	}
+	if _, err := os.Stat(r.Dir + "/started"); err == nil {
+		t.Error("it got as far as starting the app")
 	}
 }
 
