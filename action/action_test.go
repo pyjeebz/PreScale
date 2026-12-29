@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package action holds the scripts of the GitHub Action. The tests run them, and the
 // installer they use, against a pretend GitHub.
 package action
