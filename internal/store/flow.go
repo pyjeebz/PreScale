@@ -45,12 +45,29 @@ type Call struct {
 	Seam     string `json:"seam"`
 	OffsetMS int64  `json:"offset_ms"`
 	Exchange
+	// Statement is set for a call to a database, which has no request and response.
+	Statement *Statement `json:"statement,omitempty"`
+}
+
+// Name says what was called, such as "POST https://api.test/v1/charges" or "INSERT orders".
+func (c Call) Name() string {
+	if c.Statement != nil {
+		return c.Statement.Operation
+	}
+	return c.Request.Method + " " + c.Request.URL
+}
+
+// Statement is a recorded SQL statement. Its values are never saved.
+type Statement struct {
+	Operation string `json:"operation"` // such as "INSERT orders"
+	SQL       string `json:"sql"`
+	Shape     string `json:"shape"`
 }
 
 // Exchange is a request and its response.
 type Exchange struct {
-	Request    Request  `json:"request"`
-	Response   Response `json:"response"`
+	Request    Request  `json:"request,omitzero"`
+	Response   Response `json:"response,omitzero"`
 	DurationMS int64    `json:"duration_ms"`
 }
 
@@ -116,6 +133,12 @@ func (f Flow) scrubbed(r *redact.Redactor) Flow {
 		for i, c := range in {
 			c.Exchange, n = c.Exchange.scrubbed(r)
 			total += n
+			if c.Statement != nil {
+				st := *c.Statement
+				st.SQL, n = r.Text(st.SQL)
+				total += n
+				c.Statement = &st
+			}
 			out[i] = c
 		}
 		return out
