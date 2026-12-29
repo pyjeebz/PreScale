@@ -1,0 +1,44 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "PreScale",
+  "description": "PreScale records one request that works, replays many copies of it on your own machine, and gives you a seed that brings back the same failure.",
+  "colors": { "primary": "#B0431F", "light": "#F08A63", "dark": "#B0431F" },
+  "favicon": "/favicon.svg",
+  "banner": {
+    "content": "The first release isn't out yet. Until then, [build PreScale from source](/quickstart).",
+    "type": "info"
+  },
+  "navigation": {
+    "groups": [
+      { "group": "Get started", "pages": ["index", "quickstart", "install", "how-it-works"] },
+      { "group": "Guides", "pages": ["guides/your-app", "guides/postgres", "guides/coding-agents", "guides/pull-requests", "guides/troubleshooting"] },
+      { "group": "Reference", "pages": ["reference/commands", "reference/settings", "reference/faults", "reference/rules", "reference/results", "reference/support", "reference/privacy"] }
+    ]
+  },
+  "navbar": {
+    "links": [
+      { "label": "prescale.dev", "href": "https://prescale.dev" },
+      { "type": "github", "href": "https://github.com/pyjeebz/PreScale" }
+    ]
+  },
+  "footer": { "socials": { "github": "https://github.com/pyjeebz/PreScale" } },
+  "contextual": { "options": ["copy", "view", "claude", "chatgpt"] },
+  "redirects": [
+    { "source": "/introduction", "destination": "/" },
+    { "source": "/installation", "destination": "/install" },
+    { "source": "/commands/*", "destination": "/reference/commands" },
+    { "source": "/dashboard/*", "destination": "/" },
+    { "source": "/guides/github-action", "destination": "/guides/pull-requests" },
+    { "source": "/guides/ci-regression", "destination": "/guides/pull-requests" },
+    { "source": "/guides/mcp-agents", "destination": "/guides/coding-agents" },
+    { "source": "/guides/replica-mode", "destination": "/" },
+    { "source": "/guides/sign-off", "destination": "/" },
+    { "source": "/guides/launch-readiness", "destination": "/" },
+    { "source": "/reference/data-boundary", "destination": "/reference/privacy" },
+    { "source": "/reference/host-rules", "destination": "/" },
+    { "source": "/reference/result-schema", "destination": "/reference/results" },
+    { "source": "/reference/bottleneck-types", "destination": "/reference/rules" },
+    { "source": "/reference/configuration", "destination": "/reference/settings" }
+  ]
+}
