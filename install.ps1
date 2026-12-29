@@ -63,10 +63,14 @@ function Install-PreScale {
             ForEach-Object { $_[0] } |
             Select-Object -First 1
         if (-not $want) { throw "prescale: checksums.txt doesn't list $file, so the download can't be checked. Nothing was installed." }
-        $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $file)).Hash
+        # Not Get-FileHash and Expand-Archive: Windows PowerShell can't find those when it was
+        # started by a program that PowerShell 7 started.
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $got = [BitConverter]::ToString($sha256.ComputeHash([IO.File]::ReadAllBytes((Join-Path $tmp $file)))) -replace '-', ''
         if ($got -ne $want) { throw "prescale: the checksum of $file is wrong. Nothing was installed.`n  want $want`n  got  $got" }
 
-        Expand-Archive -Path (Join-Path $tmp $file) -DestinationPath (Join-Path $tmp 'files')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $file), (Join-Path $tmp 'files'))
         $new = Join-Path $tmp 'files\prescale.exe'
         if (-not (Test-Path $new)) { throw "prescale: $file doesn't hold prescale.exe. Nothing was installed." }
         $says = & $new version
