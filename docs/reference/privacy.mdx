@@ -1,0 +1,35 @@
+---
+title: "What PreScale saves, and what it masks"
+sidebarTitle: "Privacy"
+description: "Everything stays on your machine. How PreScale masks passwords, tokens and API keys in recordings, and which data you should check yourself."
+---
+
+PreScale has no account, no server and no telemetry. Recordings and results are files in your project's folder, and only you decide whether to share them.
+
+## What is masked
+
+Passwords, tokens, cookies and API keys are masked before anything is saved. SQL is saved without its values.
+
+During replays, keys for paid services in your app's environment are swapped for stand-ins, in case your app makes a call that gets past PreScale.
+
+## What isn't
+
+Names, emails and other ordinary data are **not** masked. Record with made-up customers, or add the names of fields and headers to mask:
+
+```yaml prescale.yaml
+schema_version: "1"
+redact:
+  headers: [x-internal-user]
+  json_fields: [email, phone]
+```
+
+Look through a recording in `.prescale/flows` before you commit it.
+
+## What reaches the outside
+
+| Command | Outside services |
+| --- | --- |
+| `record` | Contacted for real, once, by your app |
+| `amplify` and `replay` | Never. PreScale answers from the recording. A call that isn't in it gets an error |
+
+If your app goes around PreScale and reaches the internet directly, the run stops on Linux and Windows. [On macOS, PreScale can't notice](/reference/support#differences-between-systems).
