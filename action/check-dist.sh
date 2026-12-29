@@ -8,13 +8,19 @@ tmp=$(mktemp -d)
 server=
 trap 'rm -rf "$tmp"; [[ -z $server ]] || kill "$server"' EXIT
 
-for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64; do
   mkdir "$tmp/$target"
-  tar -xzf "dist/prescale_$target.tar.gz" -C "$tmp/$target"
-  for file in prescale LICENSE THIRD_PARTY_NOTICES.md README.md; do
+  program=prescale
+  if [[ $target == windows_* ]]; then
+    program=prescale.exe
+    unzip -q "dist/prescale_$target.zip" -d "$tmp/$target"
+  else
+    tar -xzf "dist/prescale_$target.tar.gz" -C "$tmp/$target"
+  fi
+  for file in "$program" LICENSE THIRD_PARTY_NOTICES.md README.md; do
     [[ -s $tmp/$target/$file ]] || { echo "$target has no $file"; exit 1; }
   done
-  size=$(wc -c <"$tmp/$target/prescale")
+  size=$(wc -c <"$tmp/$target/$program")
   echo "$target: $((size / 1000000)) MB"
   ((size < 25000000)) || { echo "the limit is 25 MB"; exit 1; }
 done
