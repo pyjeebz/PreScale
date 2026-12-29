@@ -237,19 +237,43 @@ func TestRecorderNoticesParallelCalls(t *testing.T) {
 	}
 }
 
-// An app acts as soon as it has the last byte, which can be before we see the end.
-func TestCallIsOverBeforeItsLastByteIsPassedOn(t *testing.T) {
-	over := ""
-	body := &tee{
-		ReadCloser: io.NopCloser(strings.NewReader("hello")), left: 5,
-		done: func(b []byte, _ error) { over = string(b) },
+// An app can act as soon as it has the start of an answer, and before we see the end.
+func TestCallIsOverBeforeItsAnswerIsPassedOn(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "5")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(120 * time.Millisecond) // longer than an answer is held
+		_, _ = io.WriteString(w, "hello")
+	}))
+	defer api.Close()
+	ca := newCA(t)
+	var client *http.Client
+	app := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		for range 2 {
+			resp, err := client.Get(api.URL)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close() // it doesn't care about the body
+		}
+	}))
+	defer app.Close()
+	appURL, _ := url.Parse(app.URL)
+	rec := NewRecorder(appURL, "", nil)
+	rec.Ready()
+	p := listen(t, ca, rec.Inbound(), rec.Outbound())
+	client = clientVia(t, p, ca)
+	send(t, http.DefaultClient, "GET", p.URL()+"/", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	got, err := rec.Wait(ctx)
+	if err != nil || len(got.Calls) != 2 || got.Parallel {
+		t.Fatalf("caught %d calls, parallel=%v, %v", len(got.Calls), got.Parallel, err)
 	}
-	buf := make([]byte, 3)
-	if _, err := body.Read(buf); err != nil || over != "" {
-		t.Errorf("after 3 of 5 bytes: over with %q, %v", over, err)
-	}
-	if _, err := body.Read(buf); err != nil || over != "hello" {
-		t.Errorf("after all 5 bytes, but before the end was seen: over with %q, %v", over, err)
+	if body := string(got.Calls[0].Response.Body); body != "hello" {
+		t.Errorf("recorded the answer %q", body)
 	}
 }
 
