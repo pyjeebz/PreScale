@@ -162,6 +162,7 @@ type plan struct {
 	limits    config.Limits
 	faults    []config.Fault
 	identical bool // send every copy with the recorded IDs
+	starved   bool // a replay of a run with pool starvation
 }
 
 // with describes a run of the plan, such as "1 copy, timeout POST /v1/orders".
@@ -189,13 +190,28 @@ const slowRetries = 3
 
 // level starts the app fresh, sends it n copies at once and judges the result.
 func (r *Runner) level(ctx context.Context, b *bench, p plan, n int) (level, error) {
-	for try := 1; ; try++ {
+	return decide(func() (level, error) {
 		rep, err := r.attempt(ctx, b, p, n)
 		if err != nil {
 			return level{}, err
 		}
-		l := r.judge(b, p, n, rep)
-		if l.reason != store.ReasonMachineTooSlow || try > slowRetries {
+		return r.judge(b, p, n, rep), nil
+	})
+}
+
+// decide runs a level until its result can be trusted. A pass on a machine that is too
+// busy has to happen twice. A failure sits right at the smallest number that breaks, so a
+// small change in the order could make it look fixed.
+func decide(run func() (level, error)) (level, error) {
+	passed := false
+	for try := 1; ; try++ {
+		l, err := run()
+		switch {
+		case err != nil:
+			return level{}, err
+		case l.status == store.StatusPass && l.report.Starved && !passed:
+			passed = true
+		case l.reason != store.ReasonMachineTooSlow || try > slowRetries:
 			return l, nil
 		}
 	}
@@ -319,7 +335,7 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 			live = append(live, observed(e, rep.Details[i]))
 		}
 	}
-	l.found = detector.Check(detector.Input{Recorded: b.recorded, Live: live, Deliveries: deliveries, Rules: r.Config.Invariants})
+	l.found = detector.Check(detector.Input{Recorded: b.recorded, Live: live, Deliveries: deliveries, Rules: r.Config.Invariants, WasStarved: p.starved})
 
 	inconclusive := func(reason string) level {
 		l.status, l.reason, l.found.Violations = store.StatusInconclusive, reason, nil
