@@ -159,8 +159,8 @@ func (c *Copies) Personalize(text string, request int) string {
 	return c.replace(text, request, func(v variant) (string, string) { return v.value, v.of(request) })
 }
 
-// restore undoes Personalize in something the app sent.
-func (c *Copies) restore(text string, request int) string {
+// Restore undoes Personalize in something the app sent.
+func (c *Copies) Restore(text string, request int) string {
 	return c.replace(text, request, func(v variant) (string, string) { return v.of(request), v.value })
 }
 
@@ -204,8 +204,8 @@ func isWord(b byte) bool {
 	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
-// owner returns the copy whose IDs appear in any of the texts, or 0.
-func (c *Copies) owner(texts ...string) int {
+// Owner returns the copy whose IDs appear in any of the texts, or 0.
+func (c *Copies) Owner(texts ...string) int {
 	if c == nil {
 		return 0
 	}
