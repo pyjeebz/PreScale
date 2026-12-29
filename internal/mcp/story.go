@@ -52,7 +52,7 @@ func listFlows(s *Server, c *call) map[string]any {
 		}
 		sum := flowSummary{Name: name, Request: f.Trigger.Request.Method + " " + f.Trigger.Request.URL, OutsideCalls: []string{}}
 		for _, c := range f.Calls {
-			sum.OutsideCalls = append(sum.OutsideCalls, c.Request.Method+" "+c.Request.URL)
+			sum.OutsideCalls = append(sum.OutsideCalls, c.Name())
 		}
 		out.Flows = append(out.Flows, sum)
 	}
