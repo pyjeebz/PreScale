@@ -16,8 +16,7 @@ trap 'rm -rf "$out"' EXIT
 cp site/{index.html,404.html,favicon.svg,robots.txt,sitemap.xml,vercel.json} site/google*.html "$out"
 cp install.sh "$out/install"
 cp install.ps1 "$out"
-blob=https://github.com/pyjeebz/PreScale/blob/main
-sed "s|](../README.md)|]($blob/README.md)|; s|](reference.md)|]($blob/docs/reference.md)|" docs/llms.txt >"$out/llms.txt"
+cp docs/llms.txt "$out"
 
 case ${1:-} in
   --check) ;;
