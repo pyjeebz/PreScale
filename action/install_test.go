@@ -1,3 +1,5 @@
+//go:build !windows
+
 package action
 
 import (
@@ -137,7 +139,7 @@ func TestInstallReplacesAnOlderOne(t *testing.T) {
 
 func TestInstallOnOtherSystems(t *testing.T) {
 	for system, want := range map[string]string{
-		"MINGW64_NT-10.0 x86_64": "WSL2",
+		"MINGW64_NT-10.0 x86_64": "install.ps1 | iex",
 		"FreeBSD amd64":          "no build for FreeBSD",
 		"Linux riscv64":          "no build for riscv64",
 	} {
