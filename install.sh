@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs PreScale for the current user. It never uses sudo.
 #
-#   curl -fsSL https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.sh | sh
+#   curl -fsSL https://prescale.dev/install | sh
 #
 # Settings, all optional:
 #   PRESCALE_VERSION       the release to install, such as v0.1.0 (default: the newest)
@@ -37,7 +37,7 @@ main() {
   case $(uname -s) in
     Linux) os=linux ;;
     Darwin) os=darwin ;;
-    MINGW* | MSYS* | CYGWIN* | Windows*) fail "on Windows, run this in PowerShell instead: irm https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.ps1 | iex" ;;
+    MINGW* | MSYS* | CYGWIN* | Windows*) fail "on Windows, run this in PowerShell instead: irm https://prescale.dev/install.ps1 | iex" ;;
     *) fail "there is no build for $(uname -s). PreScale runs on Linux, macOS and Windows" ;;
   esac
   case $(uname -m) in
