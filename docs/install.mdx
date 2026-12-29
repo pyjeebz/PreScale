@@ -1,0 +1,54 @@
+---
+title: "Install PreScale"
+sidebarTitle: "Install"
+description: "Install PreScale on Linux, macOS or Windows with one command. The installer checks the download and never asks for administrator rights."
+---
+
+PreScale is a single program with nothing else to install. One command downloads it, checks it and puts it in a folder of your own.
+
+<Warning>
+  There is no release yet, so these commands stop with a message that says so. Until then, [build PreScale from source](/quickstart).
+</Warning>
+
+<Tabs>
+  <Tab title="Linux, macOS and WSL">
+    ```bash
+    curl -fsSL https://prescale.dev/install | sh
+    ```
+
+    `prescale` goes in `~/.local/bin`. If that folder isn't on your `PATH`, the installer shows the line to add.
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    irm https://prescale.dev/install.ps1 | iex
+    ```
+
+    `prescale` goes in `%LOCALAPPDATA%\Programs\prescale`, and that folder is added to your `PATH`. Terminals that are already open need a restart.
+  </Tab>
+</Tabs>
+
+Check that it works:
+
+```bash
+prescale version
+```
+
+## Options
+
+Set these environment variables before you run the installer.
+
+| Variable | Meaning |
+| --- | --- |
+| `PRESCALE_VERSION` | The release to install, such as `v0.1.0`. The newest one by default |
+| `PRESCALE_INSTALL_DIR` | The folder to put it in |
+| `PRESCALE_NO_PATH` | Windows only. Set it to `1` to leave your `PATH` alone |
+
+## Update or remove it
+
+Run the same command again to update. It also works while a coding agent has the old version open.
+
+To remove PreScale, delete the program from the folder above. Its only other files are in the `.prescale` folder and the `prescale.yaml` of your projects.
+
+## Supported systems
+
+There are builds for Linux, macOS and Windows, each for `amd64` and `arm64` processors. [Some things differ between systems](/reference/support#differences-between-systems).
