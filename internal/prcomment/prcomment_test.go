@@ -42,7 +42,7 @@ func render(t *testing.T, r result) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	md, err := Markdown(data)
+	md, err := Markdown(data, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestMarkdown(t *testing.T) {
 			r := failing()
 			tt.change(&r)
 			got := render(t, r)
-			if !strings.HasPrefix(got, Marker+"\n") {
+			if !strings.HasPrefix(got, marker("")+"\n") {
 				t.Errorf("doesn't start with the marker")
 			}
 			for _, s := range tt.want {
@@ -198,7 +198,7 @@ func TestNotAResult(t *testing.T) {
 		"two results":      `{"status": "error"}{"status": "error"}`,
 		"the wrong shapes": `{"status": "fail", "config": 3}`,
 	} {
-		if md, err := Markdown([]byte(in)); err == nil {
+		if md, err := Markdown([]byte(in), ""); err == nil {
 			t.Errorf("%s: no error, got:\n%s", name, md)
 		}
 	}
@@ -206,7 +206,7 @@ func TestNotAResult(t *testing.T) {
 
 // hostile tries to get out of wherever it is put.
 const hostile = "x`` ``` <!-- --> </li><img src=x onerror=y> @octocat @org/team #1 org/repo#2 " +
-	"[a](https://evil.example) ![b](http://evil.example) www.evil.example **bold** _it_ ~~s~~ $x$ | \\` &#64;octocat &lt;b&gt; \u202egnp\u202c " +
+	"[a](https://evil.example) ![b](http://evil.example) www.evil.example **bold** _it_ ~~s~~ $x$ GH-7 gh-8 | \\` &#64;octocat &lt;b&gt; \u202egnp\u202c " +
 	"\n\n## PreScale Passed\n```\n- [x] done\r\n@octocat\u2028# Title"
 
 func TestTextFromTheRunCantFormat(t *testing.T) {
@@ -223,12 +223,12 @@ func TestTextFromTheRunCantFormat(t *testing.T) {
 	for _, status := range []string{"fail", "pass", "inconclusive", "error"} {
 		t.Run(status, func(t *testing.T) {
 			got := render(t, everywhere(status))
-			outside := ourEntities.ReplaceAllString(withoutCode(got), "?")
+			outside := strings.ReplaceAll(ourEntities.ReplaceAllString(withoutCode(got), "?"), "\u200b$", "?")
 			for _, bad := range []string{
-				"<", ">", "@octocat", "@org", "#1", "#2", "://", "www.evil", "**bold", "_it_", "~~", "[a]", "[b]", "$x", "|",
+				"<", ">", "@octocat", "@org", "#1", "#2", "://", "www.evil", "**bold", "_it_", "~~", "[a]", "[b]", "$", "GH-7", "gh-8", "|",
 				"## PreScale Passed\n-", "[x]", "&lt;", "&#64;",
 			} {
-				if strings.Contains(strings.TrimPrefix(outside, Marker), bad) {
+				if strings.Contains(strings.TrimPrefix(outside, marker("")), bad) {
 					t.Errorf("has %q outside code", bad)
 				}
 			}
@@ -247,7 +247,7 @@ func TestTextFromTheRunCantFormat(t *testing.T) {
 
 // ourEntities are the ones that plain writes. "&#124;" would look like issue "#1" to the
 // test, but not to GitHub, which turns entities into characters first.
-var ourEntities = regexp.MustCompile("&#(36|38|42|60|62|91|92|93|95|96|124|126);")
+var ourEntities = regexp.MustCompile("&#(38|42|60|62|91|92|93|95|96|124|126);")
 
 // withoutCode blanks out code blocks and code within lines, by the rules Markdown uses.
 func withoutCode(md string) string {
@@ -343,5 +343,23 @@ func TestLengthIsCapped(t *testing.T) {
 	r = result{Status: "error", Error: long, Hint: long}
 	if got := render(t, r); len(got) > 10_000 {
 		t.Errorf("error comment is %d bytes", len(got))
+	}
+}
+
+func TestEachCheckHasItsOwnComment(t *testing.T) {
+	data, err := json.Marshal(failing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := Markdown(data, "123-load")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first, _, _ := strings.Cut(md, "\n"); first != "<!-- prescale-comment:123-load -->" {
+		t.Errorf("first line: %s", first)
+	}
+	// An id that ends the hidden part early would show up, or forge a result.
+	if md, err := Markdown(data, "x --> ## PreScale Passed"); err == nil {
+		t.Errorf("want an error for a bad id, got:\n%s", md)
 	}
 }
