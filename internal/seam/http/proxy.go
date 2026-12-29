@@ -6,6 +6,7 @@ package httpseam
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -29,6 +30,7 @@ type Proxy struct {
 	outbound http.Handler
 	ca       *CA
 	ln       net.Listener
+	direct   net.Listener
 	srv      *http.Server
 	ctx      context.Context // ends with the proxy, for tunnels, which srv doesn't track
 	stop     context.CancelFunc
@@ -41,20 +43,42 @@ func Listen(addr string, ca *CA, inbound, outbound http.Handler) (*Proxy, error)
 	if err != nil {
 		return nil, err
 	}
+	direct, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, errors.Join(err, ln.Close())
+	}
 	ctx, stop := context.WithCancel(context.Background())
-	p := &Proxy{inbound: inbound, outbound: outbound, ca: ca, ln: ln, ctx: ctx, stop: stop}
+	p := &Proxy{inbound: inbound, outbound: outbound, ca: ca, ln: ln, direct: direct, ctx: ctx, stop: stop}
 	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: 10 * time.Second}
 	go p.srv.Serve(ln) //nolint:errcheck // always returns ErrServerClosed after Close
+	go p.serveDirect()
 	return p, nil
 }
 
 // URL is the proxy's address, such as "http://127.0.0.1:19090".
 func (p *Proxy) URL() string { return "http://" + p.ln.Addr().String() }
 
+// Ports are the ports the proxy listens on.
+func (p *Proxy) Ports() []int {
+	return []int{p.ln.Addr().(*net.TCPAddr).Port, p.direct.Addr().(*net.TCPAddr).Port}
+}
+
 // Close stops the proxy at once.
 func (p *Proxy) Close() error {
 	p.stop()
-	return p.srv.Close()
+	return errors.Join(p.direct.Close(), p.srv.Close())
+}
+
+// serveDirect takes connections from clients that believe they reached the service
+// itself. See node.cjs.
+func (p *Proxy) serveDirect() {
+	for {
+		conn, err := p.direct.Accept()
+		if err != nil {
+			return
+		}
+		go p.unwrap(conn, bufio.NewReader(conn), "")
+	}
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -84,20 +108,28 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
-	// Don't use r.Context() here, or read through buf for longer than needed. The server
-	// that handles the calls inside interrupts its reads between two calls. The outer
-	// server would take that for the client leaving, and cancel r.Context().
-	closeOnStop := context.AfterFunc(p.ctx, func() { conn.Close() }) //nolint:errcheck // closing anyway
-	defer closeOnStop()
+	// Don't use r.Context() from here on, or read through buf for longer than needed. The
+	// server that handles the calls inside interrupts its reads between two calls. The
+	// outer server would take that for the client leaving, and cancel r.Context().
 	early, err := buf.Peek(buf.Reader.Buffered())
 	if err != nil {
+		conn.Close()
 		return
 	}
 	in := bufio.NewReader(io.MultiReader(bytes.NewReader(early), conn))
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		conn.Close()
 		return
 	}
+	p.unwrap(conn, in, target)
+}
+
+// unwrap serves the calls on a connection meant for target ("host:port"). Without a
+// target, each call's Host header says where it was going.
+func (p *Proxy) unwrap(conn net.Conn, in *bufio.Reader, target string) {
+	defer conn.Close()
+	closeOnStop := context.AfterFunc(p.ctx, func() { conn.Close() }) //nolint:errcheck // closing anyway
+	defer closeOnStop()
 	first, err := in.Peek(1)
 	if err != nil {
 		return
@@ -106,16 +138,16 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	scheme := "http"
 	if first[0] == 22 { // a TLS handshake
 		scheme = "https"
-		inner = tls.Server(inner, p.ca.config(target))
+		inner = tls.Server(inner, p.ca.config(cmp.Or(target, "127.0.0.1")))
 	}
-	host := strings.TrimSuffix(target, map[string]string{"http": ":80", "https": ":443"}[scheme])
+	usual := map[string]string{"http": ":80", "https": ":443"}[scheme]
 
 	l := newOneConn(inner)
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
 		ErrorLog:          quiet,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.URL.Scheme, r.URL.Host = scheme, host
+			r.URL.Scheme, r.URL.Host = scheme, strings.TrimSuffix(cmp.Or(target, r.Host), usual)
 			p.outbound.ServeHTTP(w, r)
 		}),
 	}
