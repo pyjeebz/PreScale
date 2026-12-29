@@ -20,11 +20,15 @@ type lookout struct {
 	mu      sync.Mutex
 	outside []string // addresses on the internet
 	nearby  []string // on this machine or a private network
+	direct  []string // Postgres servers there, reached without our proxy
 	end     func()
 }
 
 // databasePorts are where things listen that apps are expected to reach directly.
 var databasePorts = []uint16{1433, 3306, 4222, 5432, 5672, 6379, 6380, 6543, 9042, 9092, 11211, 27017}
+
+// postgresPorts are the usual ports of Postgres, a pooler, and Supabase's local setup.
+var postgresPorts = []uint16{5432, 6543, 54322}
 
 // isOutside is a variable so that tests don't have to call the internet.
 var isOutside = func(a netip.Addr) bool { return public(a.String()) }
@@ -44,6 +48,10 @@ func watch(p *process, ours []int, leaving func()) *lookout {
 				l.outside = append(l.outside, text)
 				l.leaving()
 			}
+		case slices.Contains(postgresPorts, to.Port()):
+			if !slices.Contains(l.direct, text) {
+				l.direct = append(l.direct, text)
+			}
 		case !old && !database && !slices.Contains(l.nearby, text):
 			l.nearby = append(l.nearby, text)
 		}
@@ -52,21 +60,24 @@ func watch(p *process, ours []int, leaving func()) *lookout {
 }
 
 // stop ends the watch. It returns an error if the app reached something outside, and
-// otherwise a note about services nearby.
-func (l *lookout) stop() (note string, err error) {
+// otherwise notes about what it reached nearby.
+func (l *lookout) stop() (notes []string, err error) {
 	l.end()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.outside) > 0 {
 		to := strings.Join(l.outside, ", ")
 		if a, perr := netip.ParseAddrPort(l.outside[0]); perr == nil && slices.Contains(databasePorts, a.Port()) {
-			return "", usageErr("point the app at a local test database", "the app is connected to a database at %s, and replaying many copies would write to it for real", to)
+			return nil, usageErr("point the app at a local test database", "the app is connected to a database at %s, and replaying many copies would write to it for real", to)
 		}
-		return "", usageErr("make that client use the proxy settings (in Python's aiohttp, trust_env=True; in a Go http.Transport, Proxy: http.ProxyFromEnvironment), or switch it off in test mode",
+		return nil, usageErr("make that client use the proxy settings (in Python's aiohttp, trust_env=True; in a Go http.Transport, Proxy: http.ProxyFromEnvironment), or switch it off in test mode",
 			"the app connected to %s without going through PreScale, so a replay would call it for real", to)
 	}
 	if len(l.nearby) > 0 {
-		note = fmt.Sprintf("The app also connected to %s without going through PreScale. If that is a web service, its calls aren't in the recording, and replays call it for real.", strings.Join(l.nearby, ", "))
+		notes = append(notes, fmt.Sprintf("The app also connected to %s without going through PreScale. If that is a web service, its calls aren't in the recording, and replays call it for real.", strings.Join(l.nearby, ", ")))
 	}
-	return note, nil
+	if len(l.direct) > 0 {
+		notes = append(notes, fmt.Sprintf("The app connected to the database at %s directly, so PreScale can't see or order its statements. Set its address in DATABASE_URL or PGHOST, in your terminal or in .env.", strings.Join(l.direct, ", ")))
+	}
+	return notes, nil
 }
