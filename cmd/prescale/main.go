@@ -72,8 +72,9 @@ type app struct {
 }
 
 func main() {
-	// Ctrl-C has to stop the app under test too, so let commands finish cleanly.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Whatever ends us has to stop the app under test too, so let commands finish cleanly:
+	// after Ctrl-C, when the terminal closes, and when nobody reads our output any more.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
 	a := &app{ctx: ctx, dir: ".", stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
 	code := a.run(os.Args[1:])
 	stop()
