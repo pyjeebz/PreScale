@@ -53,5 +53,9 @@ status, exit_code, seed, config.breaking_concurrency, outcome.trigger, outcome.r
 
 ## Docs
 
-- [README](../README.md): what it is, a quickstart, and which HTTP clients are caught
-- [Reference](reference.md): every flag, setting, JSON field and inconclusive reason
+- [Quickstart](https://prescale.dev/docs/quickstart): find three planted bugs in an example shop
+- [Your own app](https://prescale.dev/docs/guides/your-app): recording, logins, and what differs between copies
+- [Postgres](https://prescale.dev/docs/guides/postgres): duplicate rows and starved connection pools
+- [Commands](https://prescale.dev/docs/reference/commands), [settings](https://prescale.dev/docs/reference/settings), [faults](https://prescale.dev/docs/reference/faults) and [rules](https://prescale.dev/docs/reference/rules)
+- [Results](https://prescale.dev/docs/reference/results): every JSON field and inconclusive reason
+- [Support](https://prescale.dev/docs/reference/support): which HTTP clients are caught, and known gaps
