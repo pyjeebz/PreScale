@@ -1,0 +1,42 @@
+---
+title: "What PreScale supports, and its known gaps"
+sidebarTitle: "Support and gaps"
+description: "Which HTTP clients PreScale catches in Node, Python and Go, what differs between Linux, macOS and Windows, and what it can't test yet."
+---
+
+PreScale tests HTTP servers on your own machine, in any language. This page lists what it can see, and what it can't.
+
+## Which clients are caught
+
+PreScale starts your app with settings that send its outside calls to PreScale instead. For HTTPS, it makes a certificate that only your app trusts, for that run only. Nothing on your system changes.
+
+| Your app uses | Caught |
+| --- | --- |
+| Node: `fetch`, axios, got, undici, Stripe's library, your own agents | Yes |
+| Python: requests, httpx, boto3 | Yes |
+| Python: aiohttp | Only with `trust_env=True` |
+| Python: httpx with a transport of your own | No |
+| Go: the default client | Yes, except calls to `localhost`. A name ending in `.localhost` works |
+| Go: an `http.Transport` of your own | Only with `Proxy: http.ProxyFromEnvironment` |
+| WebSockets, gRPC and other HTTP/2-only services | No |
+
+## Differences between systems
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Stops the run if your app reaches the internet directly | Yes | No | Yes |
+| Records HTTPS calls of Go apps | Yes | No | No |
+| Commands in the settings run in | `sh` | `sh` | `cmd.exe` |
+
+On macOS, check that `record` lists every call that you expect, because PreScale can't warn you there.
+
+On Linux and Windows, a call that gets past PreScale to a service on the same machine can be too quick to notice.
+
+## Known gaps
+
+- Only HTTP servers can be tested. Put a script or an agent behind a route.
+- Postgres is the only database that PreScale controls. [More about databases](/guides/postgres#limits).
+- A signed webhook is turned away in a replay, because the signature is masked and the copies differ.
+- A login route itself can't be replayed, because the password in its body is masked.
+- An app that waits a random time before a retry can act in a different order.
+- One request or response can be up to 10 MB.
