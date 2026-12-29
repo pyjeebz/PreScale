@@ -234,6 +234,22 @@ func TestRecorderNoticesParallelCalls(t *testing.T) {
 	}
 }
 
+// An app acts as soon as it has the last byte, which can be before we see the end.
+func TestCallIsOverBeforeItsLastByteIsPassedOn(t *testing.T) {
+	over := ""
+	body := &tee{
+		ReadCloser: io.NopCloser(strings.NewReader("hello")), left: 5,
+		done: func(b []byte, _ error) { over = string(b) },
+	}
+	buf := make([]byte, 3)
+	if _, err := body.Read(buf); err != nil || over != "" {
+		t.Errorf("after 3 of 5 bytes: over with %q, %v", over, err)
+	}
+	if _, err := body.Read(buf); err != nil || over != "hello" {
+		t.Errorf("after all 5 bytes, but before the end was seen: over with %q, %v", over, err)
+	}
+}
+
 func TestPlayerNeverCallsOut(t *testing.T) {
 	called := false
 	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
