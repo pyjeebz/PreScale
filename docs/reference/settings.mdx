@@ -1,0 +1,77 @@
+---
+title: "Settings in prescale.yaml"
+sidebarTitle: "Settings"
+description: "Every key that prescale.yaml accepts, with its default: how to start the app, the limits of pretend services, the rules, and what to mask."
+---
+
+PreScale works without a settings file. When you need one, put `prescale.yaml` in your project's folder, or run `prescale init` to get a starter. Only `schema_version` is required.
+
+This file shows every key with its default, unless a comment says that it is an example. A key that PreScale doesn't know is an error, so a typo can't switch a check off.
+
+```yaml prescale.yaml
+schema_version: "1"
+flow: checkout                  # example; by default, the only recording there is
+
+target:
+  base_url: "http://127.0.0.1:8080"
+  start_cmd: "npm start"        # example; by default, the command that was recorded
+  healthcheck: "/healthz"       # example; by default, the app is ready once its port is open
+  reset_cmd: "./reset-db.sh"    # example; runs before a recording and before every attempt
+  replay_headers:               # example; filled in from your environment, never saved
+    authorization: "Bearer ${TEST_TOKEN}"
+
+seams:
+  http_proxy_port: 19090        # where record waits for your request
+  llm_upstream_match: [api.openai.com, api.anthropic.com]
+  postgres:
+    listen_port: 15432          # where the app's connections go; if taken, another port is used
+    max_pool_size: 10           # transactions that can be open at once; the next one waits
+
+amplify:
+  default_multiplier: 100
+  seed_budget: 1                # how many seeds to try before calling it a pass
+  fault_profile: load-threshold
+  vary: [cart_id]               # example; the default is the list below
+
+limits:                         # what each pretend service allows; 0 means no limit
+  max_in_flight: 10             # one more call at once than this gets a 429
+  rpm: 0                        # calls per minute
+  retry_after_ms: 1000          # what a 429 asks the app to wait
+  slow_above: 8                 # with more calls at once than this, answers slow down
+  slow_step_ms: 20              # by this much for each extra call
+
+faults:                         # example
+  late-orders:
+    - { type: timeout, match: "POST /v1/orders", call: 1, delay_ms: 5000 }
+
+invariants:
+  max_retry_amplification: 3    # tries of one call before it counts as a storm
+  allow_duplicate_side_effects: false
+  ignore_duplicates: ["POST /v1/logs"]   # example; calls that may repeat
+  max_pool_wait_ms: 500         # longest wait for a database connection; 0 turns the rule off
+  max_agent_repeated_tool_calls: 3
+
+redact:                         # extra names to mask
+  headers: [x-internal-user]    # example
+  json_fields: [email]          # example
+```
+
+## Commands in the settings
+
+`start_cmd` and `reset_cmd` run in `sh`, or in `cmd.exe` on Windows. There, write `%DATABASE_URL%` instead of `$DATABASE_URL`.
+
+## Fields that differ between copies
+
+Unless you set `amplify.vary`, these fields differ: `idempotency_key`, `id`, `uuid`, `guid`, `cart_id`, `order_id`, `checkout_id`, `payment_id`, `transaction_id`, `request_id`, `x_request_id`, `event_id`, `message_id`, `session_id`, `conversation_id`, `thread_id` and `job_id`.
+
+If the app turns the new IDs away, all copies are sent the same, and a note says so. An empty list makes them all the same.
+
+## AI services
+
+A call counts as an AI call if its host is in `llm_upstream_match`, or if its path ends in `/v1/messages`, `/chat/completions` or `/v1/responses`.
+
+## Database addresses
+
+PreScale looks for Postgres addresses in the environment, and then in `.env.development.local`, `.env.local`, `.env.development` and `.env`. It knows URLs such as `postgres://`, `postgresql+asyncpg://` and `jdbc:postgresql://`, settings such as `host=localhost dbname=shop`, and `PGHOST` with `PGPORT`.
+
+The app gets the same address with only the host and port changed, and without TLS. Drivers' own housekeeping, such as `SET`, `SELECT 1` and reads of Postgres's own tables, isn't recorded or delayed.
