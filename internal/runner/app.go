@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,10 +40,14 @@ func (r *Runner) startApp(ctx context.Context, command []string, port int, env [
 	}
 	p := &process{output: &tail{also: show}, exited: make(chan struct{})}
 	p.cmd = newCommand(context.WithoutCancel(ctx), command) // stop ends it
-	p.cmd.Dir, p.cmd.Env = r.Dir, env
+	// The whole path: Windows doesn't find "./shop" from a folder that is given as ".".
+	dir, err := filepath.Abs(r.Dir)
+	if err != nil {
+		return nil, envErr("", "can't find the project's folder: %v", err)
+	}
+	p.cmd.Dir, p.cmd.Env = dir, env
 	p.cmd.Stdout, p.cmd.Stderr = p.output, p.output
 	p.cmd.WaitDelay = time.Second
-	var err error
 	if p.group, err = startGroup(p.cmd); err != nil {
 		return nil, envErr("", "can't start the app: %v", err)
 	}
