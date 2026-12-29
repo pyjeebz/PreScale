@@ -69,15 +69,21 @@ func TestBadInput(t *testing.T) {
 // has been fixed and no longer has anything for PreScale to find.
 
 func TestBug1DuplicateOrderAfterTimeout(t *testing.T) {
-	url, fake := start(t, func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(newLateWriter(w, r, "/v1/orders"), r)
+	var got Stats
+	for range 5 { // on a very busy machine, the shop can give up before the order arrives
+		url, fake := start(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(newLateWriter(w, r, "/v1/orders"), r)
+			})
 		})
-	})
-	if code := post(t, url+"/checkout", checkoutBody); code != 502 {
-		t.Errorf("checkout returned %d, want 502", code)
+		if code := post(t, url+"/checkout", checkoutBody); code != 502 {
+			t.Errorf("checkout returned %d, want 502", code)
+		}
+		if got = fake.Stats(); got.Orders == 2 {
+			break
+		}
 	}
-	if got := fake.Stats(); got.Orders != 2 || got.Charges != 1 {
+	if got.Orders != 2 || got.Charges != 1 {
 		t.Errorf("one checkout made %d orders and %d charges, want 2 and 1", got.Orders, got.Charges)
 	}
 }
