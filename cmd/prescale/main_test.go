@@ -15,8 +15,12 @@ import (
 )
 
 func runIn(dir string, args ...string) (code int, stdout, stderr string) {
+	return runWith("", dir, args...)
+}
+
+func runWith(stdin, dir string, args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	a := &app{ctx: context.Background(), dir: dir, stdout: &out, stderr: &errOut}
+	a := &app{ctx: context.Background(), dir: dir, stdin: strings.NewReader(stdin), stdout: &out, stderr: &errOut}
 	code = a.run(args)
 	return code, out.String(), errOut.String()
 }
@@ -161,5 +165,22 @@ func TestInit(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "flow: mine") {
 		t.Error("init overwrote an existing file")
+	}
+}
+
+// The GitHub Action pipes what a run printed straight into "prescale comment".
+func TestCommentReadsWhatARunPrints(t *testing.T) {
+	_, result, _ := runIn(t.TempDir(), "amplify", "--json")
+	code, md, stderr := runWith(result, t.TempDir(), "comment", "--id", "42")
+	if code != exitPass || !strings.HasPrefix(md, "<!-- prescale-comment:42 -->\n## PreScale could not run") {
+		t.Errorf("exit %d\n%s%s", code, md, stderr)
+	}
+	for _, in := range []string{"", "not JSON", "{}"} {
+		if code, out, _ := runWith(in, t.TempDir(), "comment"); code != exitUsage || out != "" {
+			t.Errorf("%q: exit %d, printed %q", in, code, out)
+		}
+	}
+	if _, usage, _ := runIn(t.TempDir(), "help"); strings.Contains(usage, "prescale comment") {
+		t.Error("the usage text lists a command that people don't need")
 	}
 }
