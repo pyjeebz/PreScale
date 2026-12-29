@@ -75,6 +75,10 @@ func (a *app) showRecording(got runner.Recorded) {
 	if a.json {
 		calls := []map[string]any{}
 		for _, c := range f.Calls {
+			if c.Statement != nil {
+				calls = append(calls, map[string]any{"seq": c.Seq, "seam": c.Seam, "operation": c.Statement.Operation, "sql": c.Statement.SQL})
+				continue
+			}
 			calls = append(calls, map[string]any{"seq": c.Seq, "seam": c.Seam, "method": c.Request.Method, "url": c.Request.URL, "status": c.Response.Status})
 		}
 		notes := got.Notes
@@ -90,7 +94,7 @@ func (a *app) showRecording(got runner.Recorded) {
 	w := a.stdout
 	fmt.Fprintf(w, "recorded %q: %s %s, with %s\n", f.Name, f.Trigger.Request.Method, f.Trigger.Request.URL, plural(len(f.Calls), "outside call", "outside calls"))
 	for _, c := range f.Calls {
-		fmt.Fprintf(w, "  %-4s  %s %s\n", c.Seam, c.Request.Method, c.Request.URL)
+		fmt.Fprintf(w, "  %-4s  %s\n", c.Seam, c.Name())
 	}
 	fmt.Fprintf(w, "saved  %s  (%s masked)\n", got.Path, plural(f.Redactions, "secret", "secrets"))
 	for _, n := range got.Notes {
