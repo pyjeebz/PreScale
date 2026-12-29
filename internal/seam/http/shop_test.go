@@ -45,14 +45,14 @@ func freeAddr(t *testing.T) string {
 }
 
 // startShop starts the app and returns a function that stops it.
-func startShop(t *testing.T, bin string, p *Proxy, ca *CA, addr, services string) (stop func()) {
+func startShop(t *testing.T, bin string, p *Proxy, addr, services string) (stop func()) {
 	t.Helper()
-	bundle, err := ca.WriteBundle(t.TempDir())
+	env, err := p.Env(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bin, "-addr", addr, "-fake-addr", services)
-	cmd.Env = append(os.Environ(), Env(p.URL(), bundle)...)
+	cmd.Env = append(os.Environ(), env...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func recordShop(t *testing.T, bin, services, path, body string) store.Flow {
 	ca, addr := newCA(t), freeAddr(t)
 	rec := NewRecorder(&url.URL{Scheme: "http", Host: addr}, "/healthz", nil)
 	p := listen(t, ca, rec.Inbound(), rec.Outbound())
-	stop := startShop(t, bin, p, ca, addr, services)
+	stop := startShop(t, bin, p, addr, services)
 	defer stop()
 	if resp, reply := send(t, http.DefaultClient, "POST", p.URL()+path, body); resp.StatusCode != 200 {
 		t.Fatalf("%s returned %d: %s", path, resp.StatusCode, reply)
@@ -105,7 +105,7 @@ func newRig(t *testing.T, bin, services string, flow store.Flow) rig {
 		t.Fatal(err)
 	}
 	ca, addr := newCA(t), freeAddr(t)
-	startShop(t, bin, listen(t, ca, nil, player), ca, addr, services)
+	startShop(t, bin, listen(t, ca, nil, player), addr, services)
 	return rig{player, addr, flow}
 }
 
