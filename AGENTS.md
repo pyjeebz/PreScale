@@ -47,7 +47,7 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never order releases by goroutine timing.** Use `(virtual_ts_ms, seq)`. `seq` is given out when an event is processed. Ties are broken by a seeded rank, never by what arrived first.
 - **Never trust a run with `Disturbed` above 0.** The machine was too slow for the app's own timeout. Run it again, and call it inconclusive if that keeps happening.
 - **Never trust a single pass with `Starved` set.** The machine was too busy to be sure of the order, so it has to pass twice. See `level` in `internal/runner/level.go`.
-- **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux, which stops the run. Never turn either into a warning.
+- **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux and Windows, which stops the run. Never turn either into a warning.
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it.
 - **Never report a breaking number under load that broke only once** without saying so. See `sweep` in `internal/runner/runner.go`.
 - **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
@@ -73,12 +73,21 @@ internal/report/               the JSON result, shared by --json and MCP
 internal/mcp/                  the MCP server and its four tools
 internal/prcomment/            turns a JSON result into a pull request comment
 action.yml, action/            the GitHub Action, its scripts, and tests for them and install.sh
-install.sh                     the installer for people, which the action uses too
+install.sh, install.ps1        the installers for people; the action uses the first
 .goreleaser.yaml               what a release holds
 .github/workflows/             ci.yml checks every push; release.yml builds a release for a tag
 docs/                          reference.md for people, llms.txt for agents
 examples/buggy-checkout-agent/ the example app with three planted bugs
 ```
+
+## Systems
+
+Linux, macOS and Windows, each on amd64 and arm64. What differs is in files ending in `_unix.go`, `_linux.go`, `_windows.go` and `_other.go` in `internal/runner`.
+
+- An app is started in a group of its own, so that everything it starts is stopped with it: a process group, or a job object on Windows.
+- On Windows, commands in the settings run in `cmd.exe`, and connections are refused, not queued, when an app is busy. See `sender` in `internal/runner/app.go`.
+- `install.ps1` has to work in Windows PowerShell 5.1. It runs inside the user's own window, so it must never call `exit`.
+- Tests that need a port use `internal/testport`.
 
 ## How the order stays the same
 
@@ -87,15 +96,15 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 ## Known gaps
 
 - A Go app never uses a proxy for `localhost`, so its calls to other services on this machine are missed. Names ending in `.localhost` work.
-- On macOS, Go apps ignore `SSL_CERT_FILE`, so their HTTPS calls fail while recording.
+- On macOS and Windows, Go apps ignore `SSL_CERT_FILE`, so their HTTPS calls fail while recording.
 - Python's `aiohttp` ignores the proxy without `trust_env=True`. So do an `httpx` client with a transport of its own and a Go `http.Transport` without `Proxy: http.ProxyFromEnvironment`.
-- A call that skips the proxy is noticed on Linux only, and one to a service on the same machine can be too quick to see.
+- A call that skips the proxy is noticed on Linux and Windows only, not on macOS. One to a service on the same machine can be too quick to see.
 - WebSockets, HTTP/2-only services and gRPC aren't supported.
 - A webhook with a signature is turned away, because the signature is masked and the copies differ. Switch the check off in test mode.
 - Secrets in a request's body are masked, so a login route itself can't be replayed.
-- PreScale refuses a database address outside this machine or network, and replaces paid services' keys. For an address the app reads from its own `.env` file, it notices the connection instead, on Linux only.
+- PreScale refuses a database address outside this machine or network, and replaces paid services' keys. For an address the app reads from its own `.env` file, it notices the connection instead, but not on macOS.
 - A local database keeps what replays write to it. Set `target.reset_cmd`.
-- Postgres is the only database whose calls are put in order. An app that builds its address from settings such as `DB_HOST` gets past the proxy; on Linux a note says so.
+- Postgres is the only database whose calls are put in order. An app that builds its address from settings such as `DB_HOST` gets past the proxy; a note says so, but not on macOS.
 - An app that waits a random time before a retry can still act in a different order.
 
 ## The Postgres seam
@@ -110,7 +119,7 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 
 - Inputs and results reach the scripts as environment variables. Never write `${{ }}` inside a `run:` text: a pull request could run commands that way.
 - Only `action/comment.sh` gets the token, and the app under test has stopped by then.
-- `install.sh` depends on the archive names in `.goreleaser.yaml`. `action/check-dist.sh` checks that they fit.
+- `install.sh` and `install.ps1` depend on the archive names in `.goreleaser.yaml`. `action/check-dist.sh` checks that they fit.
 - To release: push a tag such as `v0.1.0`. `release.yml` runs all of CI and makes a draft. Read it, then press Publish on GitHub. Only the owner does this.
 - Homebrew is off until the repository has a `TAP_GITHUB_TOKEN` secret that can write to `pyjeebz/homebrew-tap`. Try the cask on a Mac first: macOS may block it, because the program isn't signed by Apple.
 - After the first release, take "there is no release yet" out of the README.
