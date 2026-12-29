@@ -1,0 +1,39 @@
+---
+title: "The rules, and how to fix what breaks them"
+sidebarTitle: "Rules"
+description: "The four rules that PreScale checks in every run: duplicate side effects, retry storms, starved connection pools and runaway agents, with fixes."
+keywords: ["idempotency", "Retry-After", "backoff", "ON CONFLICT"]
+---
+
+PreScale checks four rules in every run. When one breaks, the result names the call, the limit and a fix. You can change the limits under `invariants` in [the settings](/reference/settings).
+
+## duplicate_side_effect
+
+A POST, a PATCH or an INSERT happened more often than in the recording.
+
+- Repeats with the same `Idempotency-Key` count once.
+- An INSERT only counts if it added a row that was committed. One with `ON CONFLICT ... DO UPDATE` doesn't count.
+
+**Usual fix:** send one stable `Idempotency-Key` for every try, made from something that identifies the order and not from the time or a random number. In a database, use a unique key with `ON CONFLICT DO NOTHING`.
+
+If a call may repeat, such as one that writes a log line, add it to `ignore_duplicates`.
+
+## retry_amplification
+
+One request tried the same call more than `max_retry_amplification` times (3 by default), and some tries failed.
+
+**Usual fix:** after a 429, wait as long as `Retry-After` says, and stop after 2 or 3 tries.
+
+## pool_starvation
+
+One request waited longer than `max_pool_wait_ms` (500 by default) for a database connection, counting the app's own pool. The message names the call that others made while they were holding theirs.
+
+**Usual fix:** don't call other services while a transaction is open.
+
+In a replay, the wait has to be at least 10% under the limit to count as fixed. A few milliseconds less can be chance.
+
+## agent_loop_runaway
+
+The model was led to ask for the same tool with the same input more than `max_agent_repeated_tool_calls` times (3 by default).
+
+**Usual fix:** when a tool fails, send the error back to the model as the tool's result, and end the loop after 2 or 3 failures in a row.
