@@ -120,7 +120,9 @@ func (c *CA) PEM() []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.der})
 }
 
-// systemBundles are where Linux and macOS keep trusted certificates.
+// systemBundles are where Linux and macOS keep trusted certificates. Windows has no such
+// file. Clients there ask the system themselves, and copying its list to a file made each
+// HTTPS call of a Python app take 100 ms longer.
 var systemBundles = []string{
 	"/etc/ssl/certs/ca-certificates.crt", // Debian, Ubuntu, Arch, Alpine
 	"/etc/pki/tls/certs/ca-bundle.crt",   // Fedora, RHEL
@@ -156,7 +158,7 @@ var nodeHook []byte
 //
 // They cover Node, curl, Ruby, and most Python and Go clients. A client can still be told
 // to ignore them, as Python's aiohttp does by default. Two more gaps are known: Go apps
-// never use a proxy for localhost, and on macOS they ignore SSL_CERT_FILE.
+// never use a proxy for localhost, and on macOS and Windows they ignore SSL_CERT_FILE.
 func (p *Proxy) Env(dir string) ([]string, error) {
 	bundle, err := p.ca.WriteBundle(dir)
 	if err != nil {
