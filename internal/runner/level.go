@@ -309,7 +309,7 @@ func (b *bench) send(ctx context.Context, copies *httpseam.Copies, request int) 
 		req.Header.Set(name, v)
 	}
 	req.Header.Set("Traceparent", httpseam.TraceParent(request))
-	resp, err := direct.Do(req)
+	resp, err := sender.Do(req)
 	if err != nil {
 		return "error"
 	}
