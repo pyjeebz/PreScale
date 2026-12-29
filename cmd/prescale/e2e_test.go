@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -24,12 +25,13 @@ type project struct {
 	t                       *testing.T
 	dir                     string
 	app, services, prescale string // addresses
+	shop                    string // the command that starts it
 	original                map[string]string
 }
 
 func newProject(t *testing.T) *project {
 	t.Helper()
-	p := &project{t: t, dir: t.TempDir(), original: map[string]string{}}
+	p := &project{t: t, dir: t.TempDir(), shop: "./shop.exe", original: map[string]string{}}
 	port := testport.Pick(t)
 	p.app, p.services, p.prescale = testport.Addr(testport.Pick(t)), testport.Addr(testport.Pick(t)), testport.Addr(port)
 	settings := fmt.Sprintf("schema_version: \"1\"\ntarget: { base_url: \"http://%s\", healthcheck: /healthz }\nseams: { http_proxy_port: %d }\n", p.app, port)
@@ -98,7 +100,7 @@ func (p *project) record(path, body string) {
 	a := &app{ctx: context.Background(), dir: p.dir, stdout: out, stderr: errOut}
 	code := make(chan int, 1)
 	go func() {
-		code <- a.run([]string{"record", "--", "./shop.exe", "-addr", p.app, "-fake-addr", p.services})
+		code <- a.run([]string{"record", "--", p.shop, "-addr", p.app, "-fake-addr", p.services})
 	}()
 	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(errOut.String(), "now send"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -261,4 +263,16 @@ func TestHumanOutputSaysWhatToDo(t *testing.T) {
 	if code != exitFail || !strings.Contains(stderr, "pass") {
 		t.Errorf("exit %d, progress:\n%s", code, stderr)
 	}
+}
+
+// People run PreScale in their project's folder, and leave out the ".exe" on Windows.
+func TestFromTheProjectsFolder(t *testing.T) {
+	p := newProject(t)
+	t.Chdir(p.dir)
+	p.dir, p.shop = ".", "./shop.exe"
+	if runtime.GOOS == "windows" {
+		p.shop = "./shop"
+	}
+	p.record("/checkout", `{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}`)
+	p.want(exitFail, "amplify", "--faults", "webhook-dup", "--seed", "7")
 }
