@@ -30,6 +30,8 @@ FAIL  seed 4819  breaks at 11 copies  cause: load, over the limit of 10 calls at
 
 The seed is the useful part. It brings back the same failure every time, so you can fix the code and prove that it's fixed.
 
+**[Read the docs](https://prescale.dev/docs)**
+
 ## Try it
 
 You need Go 1.26 or later, because the example is built from source:
@@ -103,7 +105,7 @@ prescale amplify --at 50x
 
 While `record` waits, send your app one normal request through port 19090. In PowerShell, that can be `Invoke-RestMethod -Method Post -ContentType application/json -Body '{"cart_id":"cart_1"}' http://127.0.0.1:19090/checkout`.
 
-`prescale init` writes a `prescale.yaml` with the settings people change most. Every setting is in [docs/reference.md](docs/reference.md).
+`prescale init` writes a `prescale.yaml` with the settings people change most. Every setting is in [the docs](https://prescale.dev/docs/reference/settings).
 
 **How calls are caught.** PreScale starts your app with settings that send its outside calls to PreScale instead. For HTTPS it makes a certificate that only your app trusts, for that run only. Nothing on your system changes.
 
@@ -179,7 +181,7 @@ Other programs take the same thing as JSON, in a file such as `.mcp.json`:
 { "mcpServers": { "prescale": { "command": "prescale", "args": ["mcp"] } } }
 ```
 
-`prescale` has to be on your `PATH`; otherwise use its full path. A run can take two minutes and Codex stops waiting after one, so set `tool_timeout_sec = 180` for it. Agents that work in a terminal can use `--json` and [docs/llms.txt](docs/llms.txt) instead.
+`prescale` has to be on your `PATH`; otherwise use its full path. A run can take two minutes and Codex stops waiting after one, so set `tool_timeout_sec = 180` for it. Agents that work in a terminal can use `--json` and [llms.txt](https://prescale.dev/llms.txt) instead.
 
 ## Use it on pull requests
 
@@ -210,7 +212,7 @@ jobs:
 
 If something breaks, the check fails, and a comment says what broke and how to reproduce it. The next run updates that comment. Always give a seed, so that every run tests the same schedule.
 
-An inconclusive result fails the check too, because it proves nothing. All the settings are in [docs/reference.md](docs/reference.md#the-github-action).
+An inconclusive result fails the check too, because it proves nothing. All the settings are in [the docs](https://prescale.dev/docs/guides/pull-requests).
 
 ## Privacy
 
