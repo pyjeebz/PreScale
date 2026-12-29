@@ -1,6 +1,6 @@
 # Installs PreScale for the current user on Windows. It never asks for administrator rights.
 #
-#   irm https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.ps1 | iex
+#   irm https://prescale.dev/install.ps1 | iex
 #
 # Settings, all optional, as environment variables:
 #   PRESCALE_VERSION       the release to install, such as v0.1.0 (default: the newest)
