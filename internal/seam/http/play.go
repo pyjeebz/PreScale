@@ -98,11 +98,11 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A copy's own IDs say whose call this is. Change them back before looking for the
 	// recorded answer.
 	key := r.Header.Get("Idempotency-Key")
-	owner := copies.owner(r.URL.String(), string(body), key)
+	owner := copies.Owner(r.URL.String(), string(body), key)
 	original := *r.URL
-	original.Path, original.RawPath = copies.restore(r.URL.Path, owner), copies.restore(r.URL.RawPath, owner)
-	original.RawQuery = copies.restore(r.URL.RawQuery, owner)
-	l := describe(p.red, r.Method, &original, r.Header, []byte(copies.restore(string(body), owner)))
+	original.Path, original.RawPath = copies.Restore(r.URL.Path, owner), copies.Restore(r.URL.RawPath, owner)
+	original.RawQuery = copies.Restore(r.URL.RawQuery, owner)
+	l := describe(p.red, r.Method, &original, r.Header, []byte(copies.Restore(string(body), owner)))
 	if sched == nil {
 		if call := p.startup.match("", l); call != nil {
 			p.startup.used("", l)
@@ -126,7 +126,7 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var request string
 	detail := &Detail{Shape: l.shape}
 	answer := sched.Do(r.Context(), scheduler.Call{
-		Seam: seam, Host: l.host, Operation: l.method + " " + l.path, Payload: l.payload,
+		Seam: seam, Host: l.host, Operation: l.method + " " + l.path, Payload: l.payload, Shape: l.shape,
 		Key: key, Request: owner, Detail: detail,
 		Resolve: func(req int) (int64, bool) {
 			number, request = req, strconv.Itoa(req)
