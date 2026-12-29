@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,8 @@ func TestFlowRoundTripAndMasking(t *testing.T) {
 	if got.Calls[0].Request.Header.Get("Idempotency-Key") != "k1" {
 		t.Error("Idempotency-Key was lost; the duplicate detector needs it")
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	// Windows has no such modes. There, a file is as private as its folder.
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("file mode = %v, %v; want 0600", info.Mode().Perm(), err)
 	}
 }
