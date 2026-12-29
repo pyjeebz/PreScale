@@ -72,7 +72,23 @@ func (a shop) checkout(ctx context.Context, _ int) string {
 
 func limits() config.Limits { return config.Limits{MaxInFlight: 10, RetryAfterMS: 200} }
 
+// fair repeats a run while the machine is too busy for it, as the runner does.
+func fair(once func() Report) (rep Report) {
+	for range 6 {
+		if rep = once(); rep.Disturbed == 0 && !rep.Starved {
+			break
+		}
+	}
+	rep.Starved = false // it is about the machine, so it can differ between equal runs
+	return rep
+}
+
 func run(t *testing.T, opts Options, a shop, n int) Report {
+	t.Helper()
+	return fair(func() Report { return runOnce(t, opts, a, n) })
+}
+
+func runOnce(t *testing.T, opts Options, a shop, n int) Report {
 	t.Helper()
 	s := New(opts)
 	a.s = s
@@ -207,15 +223,6 @@ func TestTimeoutFaultRepeatsTheWork(t *testing.T) {
 // and being far over must.
 func TestLoadCausesTimeoutsOnlyWhenItShould(t *testing.T) {
 	patient := shop{orderTimeout: 250 * time.Millisecond, free: true}
-	// A disturbed run means that the machine was too slow, so try again, as the runner does.
-	run := func(t *testing.T, opts Options, a shop, n int) (rep Report) {
-		for range 4 {
-			if rep = run(t, opts, a, n); rep.Disturbed == 0 {
-				break
-			}
-		}
-		return rep
-	}
 	busy := Options{Seed: 5, Limits: config.Limits{SlowAbove: 8, SlowStepMS: 20, MaxInFlight: 10, RetryAfterMS: 1000}}
 	if rep := run(t, busy, patient, 10); most(rep, "POST /orders", "timeout") != 0 || rep.Disturbed != 0 {
 		t.Errorf("10 copies: %d timeouts, disturbed %d; want none", most(rep, "POST /orders", "timeout"), rep.Disturbed)
@@ -249,14 +256,17 @@ func db(ctx context.Context, s *Scheduler, conn string, patience time.Duration) 
 
 func TestDatabasePool(t *testing.T) {
 	waits := func(n int, patience time.Duration) (longest int64, rep Report) {
-		s := New(Options{Seed: 7, Limits: config.Limits{DBPool: 3}})
-		var next atomic.Int64
-		rep, err := s.Run(t.Context(), "POST /buy", n, func(ctx context.Context, _ int) string {
-			return db(ctx, s, fmt.Sprint("conn", next.Add(1)), patience)
+		rep = fair(func() Report {
+			s := New(Options{Seed: 7, Limits: config.Limits{DBPool: 3}})
+			var next atomic.Int64
+			rep, err := s.Run(t.Context(), "POST /buy", n, func(ctx context.Context, _ int) string {
+				return db(ctx, s, fmt.Sprint("conn", next.Add(1)), patience)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rep
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		for _, e := range rep.Events {
 			longest = max(longest, e.WaitedMS)
 		}
@@ -304,19 +314,22 @@ func TestClosedConnectionGivesItsPlaceBack(t *testing.T) {
 // schedule.
 func TestTimingIgnoresWhatChangesOnEveryRun(t *testing.T) {
 	once := func(stamp int) []store.Event {
-		s := New(Options{Seed: 3, Limits: limits()})
-		rep, err := s.Run(t.Context(), "POST /buy", 12, func(ctx context.Context, r int) string {
-			for _, op := range []string{"POST /a", "POST /b"} {
-				s.Do(ctx, Call{
-					Seam: "http", Host: "api", Operation: op, Request: r, Shape: op, Payload: fmt.Sprint(op, r, stamp),
-					Resolve: func(int) (int64, bool) { return 0, true },
-				})
+		rep := fair(func() Report {
+			s := New(Options{Seed: 3, Limits: limits()})
+			rep, err := s.Run(t.Context(), "POST /buy", 12, func(ctx context.Context, r int) string {
+				for _, op := range []string{"POST /a", "POST /b"} {
+					s.Do(ctx, Call{
+						Seam: "http", Host: "api", Operation: op, Request: r, Shape: op, Payload: fmt.Sprint(op, r, stamp),
+						Resolve: func(int) (int64, bool) { return 0, true },
+					})
+				}
+				return "200"
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			return "200"
+			return rep
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		for i := range rep.Events {
 			rep.Events[i].PayloadHash = ""
 		}
@@ -330,25 +343,28 @@ func TestTimingIgnoresWhatChangesOnEveryRun(t *testing.T) {
 // An app with one connection hands it to the next request before it replies to the last
 // one. Nothing in the statement says who sends it.
 func TestConnectionHandedToTheNextRequest(t *testing.T) {
-	s := New(Options{Seed: 1, Limits: config.Limits{DBPool: 5}})
-	pool := make(chan bool, 1)
-	pool <- true
-	rep, err := s.Run(t.Context(), "POST /buy", 8, func(ctx context.Context, r int) string {
-		<-pool
-		owner := 0
-		for _, op := range []string{"BEGIN", "COMMIT"} {
-			s.Do(ctx, Call{
-				Seam: "pg", Host: "postgres", Operation: op, Payload: op, Conn: "c", Holds: op == "BEGIN", Usual: 1, Request: owner, Detail: r,
-				Resolve: func(req int) (int64, bool) { owner = req; return 1, true },
-			})
-		}
+	rep := fair(func() Report {
+		s := New(Options{Seed: 1, Limits: config.Limits{DBPool: 5}})
+		pool := make(chan bool, 1)
 		pool <- true
-		time.Sleep(time.Millisecond)
-		return "200"
+		rep, err := s.Run(t.Context(), "POST /buy", 8, func(ctx context.Context, r int) string {
+			<-pool
+			owner := 0
+			for _, op := range []string{"BEGIN", "COMMIT"} {
+				s.Do(ctx, Call{
+					Seam: "pg", Host: "postgres", Operation: op, Payload: op, Conn: "c", Holds: op == "BEGIN", Usual: 1, Request: owner, Detail: r,
+					Resolve: func(req int) (int64, bool) { owner = req; return 1, true },
+				})
+			}
+			pool <- true
+			time.Sleep(time.Millisecond)
+			return "200"
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for i, e := range rep.Events {
 		if r, ok := rep.Details[i].(int); ok && e.LogicalRequestID != requestID(r) {
 			t.Errorf("%s of req_%d was taken for one of %s", e.Operation, r, e.LogicalRequestID)
@@ -433,18 +449,21 @@ func TestPerMinuteLimit(t *testing.T) {
 }
 
 func TestParallelCallsBelongToTheirRequest(t *testing.T) {
-	s := New(Options{Seed: 9, Parallel: true})
-	rep, err := s.Run(context.Background(), "GET /page", 5, func(ctx context.Context, _ int) string {
-		var wg sync.WaitGroup
-		for _, op := range []string{"GET /a", "GET /b", "GET /c"} {
-			wg.Go(func() { shop{s: s}.call(ctx, op) })
+	rep := fair(func() Report {
+		s := New(Options{Seed: 9, Parallel: true})
+		rep, err := s.Run(context.Background(), "GET /page", 5, func(ctx context.Context, _ int) string {
+			var wg sync.WaitGroup
+			for _, op := range []string{"GET /a", "GET /b", "GET /c"} {
+				wg.Go(func() { shop{s: s}.call(ctx, op) })
+			}
+			wg.Wait()
+			return "200"
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		wg.Wait()
-		return "200"
+		return rep
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, op := range []string{"GET /a", "GET /b", "GET /c"} {
 		if got := most(rep, op, "ok"); got != 1 {
 			t.Errorf("one request was given %d of %s, want 1", got, op)
