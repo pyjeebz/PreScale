@@ -8,14 +8,17 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pyjeebz/prescale/internal/config"
 	"github.com/pyjeebz/prescale/internal/redact"
 	"github.com/pyjeebz/prescale/internal/store"
+	"github.com/pyjeebz/prescale/internal/testport"
 )
 
 // The test binary doubles as the app under test. testApp names its behaviour.
@@ -30,6 +33,12 @@ func TestMain(m *testing.M) {
 }
 
 func runTestApp(mode string) {
+	if mode == "starter" {
+		server := exec.Command(os.Args[0])
+		server.Env = append(os.Environ(), testApp+"=plain")
+		fmt.Println(server.Run())
+		return
+	}
 	var received atomic.Int32
 	http.HandleFunc("POST /buy", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -75,12 +84,7 @@ func runTestApp(mode string) {
 
 func setup(t *testing.T, mode string, settings func(*config.Config)) (*Runner, store.Flow) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	port := testport.Pick(t)
 	t.Setenv(testApp, mode)
 	t.Setenv("PORT", fmt.Sprint(port))
 	t.Setenv("SHOP_KEY", "plain")
@@ -119,8 +123,46 @@ func TestPassAndReset(t *testing.T) {
 		t.Errorf("result = %+v", res)
 	}
 	// 2 warm-up runs, then 1, 2 and 3 copies. A busy machine can need more.
-	if data, err := os.ReadFile(r.Dir + "/resets"); err != nil || len(data) < 2*5 {
-		t.Errorf("reset ran %d times, want at least 5 (%v)", len(data)/2, err)
+	if n := resets(t, r); n < 5 {
+		t.Errorf("reset ran %d times, want at least 5", n)
+	}
+}
+
+// resets counts how often "echo x >> resets" ran.
+func resets(t *testing.T, r *Runner) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(r.Dir, "resets"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "x")
+}
+
+// "npm run dev" starts the real server and waits for it. If that one stayed, it would
+// keep the port, and the next attempt would test an old copy of the app.
+func TestStopsWhatTheAppStarted(t *testing.T) {
+	r, flow := setup(t, "starter", nil)
+	if res, err := amplify(t, r, flow, 2); err != nil || res.Run.Status != store.StatusPass {
+		t.Errorf("result = %+v, %v", res.Run.Status, err)
+	}
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", flow.Target.Port))
+	if err != nil {
+		t.Fatalf("something is still on the app's port: %v", err)
+	}
+	l.Close()
+}
+
+func TestSettingsCommandsKeepTheirQuotes(t *testing.T) {
+	r, flow := setup(t, "plain", func(c *config.Config) { c.Target.ResetCmd = `echo x > "with a space"` })
+	if _, err := amplify(t, r, flow, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(r.Dir, "with a space")); err != nil {
+		t.Error(err)
+	}
+	r.Config.Target.ResetCmd = "no-such-program"
+	if _, err := amplify(t, r, flow, 1); err == nil || !strings.Contains(err.Error(), "reset_cmd failed") || !strings.Contains(err.Error(), "no-such-program") {
+		t.Errorf("error = %v", err)
 	}
 }
 
@@ -198,7 +240,7 @@ func TestBreakingOnceIsNotEnough(t *testing.T) {
 func TestNothingToTest(t *testing.T) {
 	r, flow := setup(t, "plain", nil)
 	flow.Calls = nil
-	r.Config.Target.ResetCmd = "touch started"
+	r.Config.Target.ResetCmd = "echo x > started"
 	for _, faults := range []string{"", "timeout", "webhook-dup"} {
 		_, err := r.Amplify(context.Background(), AmplifyOptions{Flow: flow, Most: 2, Faults: faults})
 		var e *Error
@@ -229,7 +271,7 @@ func TestRecordedSecretInCommand(t *testing.T) {
 	if _, err := amplify(t, r, flow, 1); err == nil || !strings.Contains(err.Error(), "had a secret in it") {
 		t.Errorf("error = %v", err)
 	}
-	r.Config.Target.StartCmd = "exec " + os.Args[0]
+	r.Config.Target.StartCmd = os.Args[0]
 	if res, err := amplify(t, r, flow, 1); err != nil || res.Run.Status != store.StatusPass {
 		t.Errorf("with start_cmd: %+v, %v", res.Run, err)
 	}
@@ -314,4 +356,17 @@ func TestDecide(t *testing.T) {
 			t.Errorf("%s: %q after %d runs, %v; want %q after %d", tt.name, got.status, runs, err, tt.want, len(tt.results))
 		}
 	}
+}
+
+// Windows refuses connections when an app's queue is full, and it is free again soon.
+func TestRefusedForAMoment(t *testing.T) {
+	addr := testport.Addr(testport.Pick(t))
+	app := &http.Server{Addr: addr, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), ReadHeaderTimeout: time.Second}
+	defer app.Close()
+	time.AfterFunc(50*time.Millisecond, func() { _ = app.ListenAndServe() })
+	resp, err := sender.Get("http://" + addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
 }
