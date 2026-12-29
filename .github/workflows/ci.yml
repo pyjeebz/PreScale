@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # release.yml runs all of this first
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "run gofmt -w on: $files"; exit 1; fi
+      - run: go vet ./...
+      - run: go vet ./...
+        env:
+          GOOS: darwin
+      - run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - run: shellcheck install.sh action/*.sh
+
+  # Many of these start real apps and depend on timing. GitHub's machines are small, so they
+  # go one at a time. The gate, which replays each planted bug 100 times, has its own machine.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        tests: [-run TestSameSeedSameAnswer ./cmd/prescale, -skip TestSameSeedSameAnswer ./...]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -p 1 -parallel 1 ${{ matrix.tests }}
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -v ./internal/seam/pg
+        env:
+          PRESCALE_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/test
+
+  # Builds what a release would hold, then installs it the way people do.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: release --snapshot --clean
+      - run: action/check-dist.sh
+
+  # The shop has planted bugs, so the action has to fail in the right way.
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build PreScale and the shop, and record one checkout
+        run: |
+          go build -o prescale ./cmd/prescale
+          mkdir shop
+          go build -o shop/shop ./examples/buggy-checkout-agent
+          cd shop
+          ../prescale record -- ./shop &
+          curl --retry 30 --retry-delay 1 --retry-connrefused -fsS \
+            -d '{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}' http://127.0.0.1:19090/checkout
+          wait $!
+      - name: Many customers at once
+        id: load
+        uses: ./
+        continue-on-error: true
+        with:
+          binary: ./prescale
+          working-directory: shop
+          args: amplify --at 50x --seed 4819
+          comment: "false"
+      - name: The same checkout delivered twice
+        id: twice
+        uses: ./
+        continue-on-error: true
+        with:
+          binary: ./prescale
+          working-directory: shop
+          args: amplify --faults webhook-dup --seed 7
+          comment: "false"
+      - name: One customer
+        id: one
+        uses: ./
+        with:
+          binary: ./prescale
+          working-directory: shop
+          args: amplify --at 1x --seed 1
+          comment: "false"
+      - name: Check what the action said
+        env:
+          GOT: >-
+            ${{ steps.load.outcome }} ${{ steps.load.outputs.status }} ${{ steps.load.outputs.seed }} ${{ steps.load.outputs.exit-code }},
+            ${{ steps.twice.outcome }} ${{ steps.twice.outputs.status }} ${{ steps.twice.outputs.seed }} ${{ steps.twice.outputs.exit-code }},
+            ${{ steps.one.outcome }} ${{ steps.one.outputs.status }} ${{ steps.one.outputs.seed }} ${{ steps.one.outputs.exit-code }}
+          WANT: failure fail 4819 1, failure fail 7 1, success pass 1 0
+        run: |
+          echo "got:  $GOT"
+          echo "want: $WANT"
+          [ "$GOT" = "$WANT" ]
