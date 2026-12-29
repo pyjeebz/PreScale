@@ -1,0 +1,59 @@
+---
+title: "Find what breaks when one request becomes a thousand"
+sidebarTitle: "Introduction"
+description: "PreScale records one request that works, replays many copies of it on your own machine, and gives you a seed that brings back the same failure."
+keywords: ["concurrency", "retry storm", "race condition", "load", "idempotency"]
+---
+
+You test a checkout by buying one mug, and it works. Then fifty people buy a mug at the same moment, the payment service says "slow down", and your code answers by asking twelve times as often. PreScale finds that on your own machine, before you deploy.
+
+It is like a fire drill for one request. PreScale records the request once, then sends many copies through your app at the same moment and plays the part of every outside service itself. No card is charged and no AI model is called.
+
+```console
+$ prescale amplify --at 100x --seed 4819
+  ...
+  pass       10 copies
+  fail       11 copies
+FAIL  seed 4819  breaks at 11 copies  cause: load, over the limit of 10 calls at once  (1.3s)
+      fine with up to 10
+
+      retry_amplification  (http, req_7)
+        One request called POST /v1/charges 12 times. The limit is 3x.
+        fix: After a 429, wait as long as Retry-After says before trying again, and stop after 2 or 3 tries.
+
+      saved  .prescale/4819.json
+      after a fix, run:  prescale replay --seed 4819
+```
+
+The seed is the useful part. It brings back the same failure, so you can fix the code and prove that it's fixed.
+
+## What it finds
+
+| Problem | Example |
+| --- | --- |
+| [Duplicate side effect](/reference/rules#duplicate_side_effect) | The answer was late, the app tried again, and now there are two orders |
+| [Retry storm](/reference/rules#retry_amplification) | One busy moment turns into twelve times the traffic |
+| [Runaway agent](/reference/rules#agent_loop_runaway) | A tool fails, nobody tells the model, and it asks for the same tool 25 times |
+| [Starved connection pool](/reference/rules#pool_starvation) | Requests queue for a database connection, because others hold theirs while waiting for a payment |
+
+## Where to go next
+
+<Columns cols={2}>
+  <Card title="Quickstart" icon="play" href="/quickstart">
+    Find three planted bugs in an example shop, and fix one.
+  </Card>
+  <Card title="Test your own app" icon="code" href="/guides/your-app">
+    Record a request of your own, in any language.
+  </Card>
+  <Card title="Use a coding agent" icon="robot" href="/guides/coding-agents">
+    Let an agent find a bug, fix it and prove the fix.
+  </Card>
+  <Card title="Check pull requests" icon="code-pull-request" href="/guides/pull-requests">
+    Run PreScale on GitHub for every change.
+  </Card>
+</Columns>
+
+## What it isn't
+
+- **Not a load tester.** It doesn't measure speed or capacity. Use k6 or a similar tool for that.
+- **Not a full simulation.** It controls what happens at the edges of your app: which outside call is answered when, and how. It doesn't control your app's own threads, clock or random numbers.
