@@ -32,6 +32,9 @@ jobs:
       - run: go vet ./...
         env:
           GOOS: darwin
+      - run: go vet ./...
+        env:
+          GOOS: windows
       - run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - run: shellcheck install.sh action/*.sh
@@ -42,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
         tests: [-run TestSameSeedSameAnswer ./cmd/prescale, -skip TestSameSeedSameAnswer ./...]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
