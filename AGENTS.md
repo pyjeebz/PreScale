@@ -47,6 +47,7 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never trust a run with `Disturbed` above 0.** The machine was too slow for the app's own timeout. Run it again, and call it inconclusive if that keeps happening.
 - **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux, which stops the run. Never turn either into a warning.
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it.
+- **Never report a breaking number under load that broke only once** without saying so. See `sweep` in `internal/runner/runner.go`.
 - **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
 - **No telemetry.**
 - v0.1 tests HTTP servers only. Put an agent behind a route such as `POST /run`.
@@ -65,6 +66,7 @@ internal/detector/             duplicates, retry storms and runaway agents
 internal/scheduler/            decides when each call is answered, and how
 internal/seam/http/            the proxy: records calls, then answers them from the recording
 internal/seam/llm/             AI provider errors and tool calls
+internal/seam/pg/              the Postgres proxy: orders statements and learns what became of them
 internal/report/               the JSON result, shared by --json and MCP
 internal/mcp/                  the MCP server and its four tools
 internal/prcomment/            turns a JSON result into a pull request comment
@@ -72,7 +74,7 @@ docs/                          reference.md for people, llms.txt for agents
 examples/buggy-checkout-agent/ the example app with three planted bugs
 ```
 
-Coming: `internal/seam/pg`, and the GitHub Action that will use `internal/prcomment`.
+Coming: the GitHub Action that will use `internal/prcomment`.
 
 ## How the order stays the same
 
@@ -89,7 +91,16 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 - Secrets in a request's body are masked, so a login route itself can't be replayed.
 - PreScale refuses a database address outside this machine or network, and replaces paid services' keys. For an address the app reads from its own `.env` file, it notices the connection instead, on Linux only.
 - A local database keeps what replays write to it. Set `target.reset_cmd`.
+- Postgres is the only database whose calls are put in order. An app that builds its address from settings such as `DB_HOST` gets past the proxy; on Linux a note says so.
 - An app that waits a random time before a retry can still act in a different order.
+
+## The Postgres seam
+
+Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before changing it. Statements really run; the proxy only decides when. To make one fail, it sends the database something that can't work and swaps the text of the error, so transactions end up in a real state. Never answer in the database's place.
+
+- A write counts once it is committed. `Statement.NoEffect` says so, after the run.
+- Reads, `BEGIN`, `COMMIT` and `ROLLBACK` don't count as reaching the code under test. See `matters` in `internal/runner/database.go`.
+- Test against a real database too: `PRESCALE_TEST_POSTGRES=postgres://postgres@127.0.0.1:5432/test go test ./internal/seam/pg`. It must let that user in without a password, and the test replaces the tables `a` and `b_once`.
 
 ## Build order
 
@@ -101,7 +112,8 @@ Do these in order. Don't start one until the one before it passes.
 - [x] 4. `record`, `amplify` and `replay`, with the duplicate, retry and agent-loop detectors
 - [x] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types (`TestSameSeedSameAnswer`)
 - [x] 6. MCP server, README and `docs/llms.txt`
-- [ ] 7. Postgres seam and GitHub Action
+- [x] 7a. Postgres seam and the pool starvation detector
+- [ ] 7b. GitHub Action, CI, releases and the install script
 
 ## Check your work
 
