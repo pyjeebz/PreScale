@@ -139,7 +139,7 @@ redact:                         # extra names to mask
 | --- | --- |
 | `duplicate_side_effect` | A POST, a PATCH or an INSERT happened more often than in the recording. Repeats with the same `Idempotency-Key` count once. An INSERT only counts if it added a row that was committed, and one with `ON CONFLICT ... DO UPDATE` doesn't count |
 | `retry_amplification` | One request tried the same call more than `max_retry_amplification` times, and some tries failed |
-| `pool_starvation` | One request waited longer than `max_pool_wait_ms` for a database connection, counting the app's own pool. The message names the call that others made while holding theirs |
+| `pool_starvation` | One request waited longer than `max_pool_wait_ms` for a database connection, counting the app's own pool. The message names the call that others made while holding theirs. In a replay, the wait has to be at least 10% under the limit to count as fixed |
 | `agent_loop_runaway` | The model was led to ask for the same tool with the same input more than `max_agent_repeated_tool_calls` times |
 
 ## Why a run is inconclusive
@@ -181,6 +181,48 @@ redact:                         # extra names to mask
 
 When there is no result, the object has `status` set to `error`, with `exit_code`, `error` and often a `hint`.
 
+## The GitHub Action
+
+`uses: pyjeebz/PreScale@<version>` installs PreScale, runs one command, writes the result to the job summary and comments on the pull request. It runs on Linux and macOS machines. The recording has to be in the repository, and the app has to be ready to start: install its packages or build it in an earlier step.
+
+| Input | Meaning | Default |
+| --- | --- | --- |
+| `args` | An `amplify` or `replay` command with its flags, separated by spaces. Quotes have no meaning here | `amplify --at 50x --seed 1` |
+| `working-directory` | The folder with `.prescale` and `prescale.yaml` | The repository |
+| `comment` | `false` leaves pull requests alone | `true` |
+| `allow-inconclusive` | `true` lets the check pass with exit code 4 | `false` |
+| `version` | The release to install | The version after the `@`, or else the newest |
+| `binary` | A `prescale` that is already on the machine. Nothing is downloaded then | |
+| `github-token` | Used only for the comment | The job's own token |
+
+| Output | Meaning |
+| --- | --- |
+| `status` | `pass`, `fail`, `inconclusive` or `error` |
+| `seed` | The seed. Empty if there was no result |
+| `exit-code` | PreScale's own exit code |
+
+- The comment needs `permissions: pull-requests: write`. GitHub never gives that to a pull request from a fork. The check still works there, and the result is in the job summary.
+- A pass doesn't comment, unless there is a comment from an earlier failure to update.
+- Each check in a workflow has a comment of its own. It is recognised by the workflow, the job, the matrix, the folder and the `args`.
+- If you pin the action to a commit instead of a version, set `version` too. Otherwise it installs the newest release.
+- Don't use it with `pull_request_target`. That would run a stranger's code with your secrets.
+
+For Postgres, add a service container and pass its address to the app:
+
+```yaml
+jobs:
+  prescale:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+```
+
 ## Files
 
 | File | What it is | Commit it? |
@@ -191,7 +233,7 @@ When there is no result, the object has `status` set to `error`, with `exit_code
 
 In an event, `virtual_ts_ms` is simulated time, and `status` is `ok`, `429`, `500`, `disconnect` or `timeout`. A `timeout` means the app stopped waiting, though the service did the work. A database statement that failed has Postgres's own code instead, such as `23505`.
 
-Under load, the smallest number of copies has to break twice before it is reported. If nothing breaks twice, the failure is still reported, with a note.
+Under load, the smallest number of copies has to break twice before it is reported. If nothing breaks twice, the failure is still reported, with a note. On a machine that is very busy, a pass has to happen twice too.
 
 ## Known gaps
 
