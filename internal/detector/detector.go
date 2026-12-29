@@ -46,6 +46,10 @@ type Input struct {
 	Live       []Call
 	Deliveries int // how many times each request was sent; 2 for a repeated webhook
 	Rules      config.Invariants
+	// WasStarved says that this is a replay of a run with pool starvation. A search stops
+	// as soon as a wait is over the limit, so the wait is only just over it, and it can be
+	// a few milliseconds shorter in a replay. That must not look like a fix.
+	WasStarved bool
 }
 
 // Result is what the detectors found.
@@ -232,11 +236,16 @@ func starvation(in Input, res *Result) []store.Violation {
 	if limit == 0 {
 		return nil
 	}
+	enough := limit // the longest wait that is fine
+	if in.WasStarved {
+		enough -= limit / 10
+	}
 	pause := map[string]int64{}
 	for _, c := range in.Recorded {
 		pause[route(c)] = max(pause[route(c)], c.PauseMS)
 	}
 	var starved Call
+	longest := int64(0)          // without the app's own pauses
 	holding := map[string]bool{} // requests inside a transaction
 	during := map[string]int{}   // other calls made meanwhile
 	var culprit Call
@@ -250,8 +259,9 @@ func starvation(in Input, res *Result) []store.Violation {
 			continue
 		}
 		holding[c.LogicalRequestID] = c.Holds
-		if c.WaitedMS-pause[route(c)] > limit {
+		if waited := c.WaitedMS - pause[route(c)]; waited > enough {
 			res.Starved++
+			longest = max(longest, waited)
 			if c.WaitedMS > starved.WaitedMS {
 				starved = c
 			}
@@ -264,6 +274,9 @@ func starvation(in Input, res *Result) []store.Violation {
 		Type: PoolStarvation, Seam: starved.Seam, Operation: starved.Operation, LogicalRequestID: starved.LogicalRequestID, EventIDs: []string{starved.ID},
 		Message:      fmt.Sprintf("One request waited %d ms for a database connection. The limit is %d ms.", starved.WaitedMS, limit),
 		RecoveryHint: "Keep transactions short, and make sure every connection goes back to the pool. If that isn't enough, make the pool larger.",
+	}
+	if longest <= limit {
+		v.Message = fmt.Sprintf("One request still waited %d ms for a database connection. That is too close to the limit of %d ms to count as fixed.", longest, limit)
 	}
 	if culprit.Operation != "" {
 		v.EventIDs = append(v.EventIDs, culprit.ID)
