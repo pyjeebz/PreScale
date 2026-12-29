@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -179,7 +180,11 @@ func TestAgentCanStopARun(t *testing.T) {
 	p := newProject(t)
 	p.record("/checkout", `{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}`)
 	// A pause before each level makes a run take seconds, on any machine.
-	p.write("prescale.yaml", strings.Replace(settingsWith(t, p, ""), "healthcheck: /healthz", "healthcheck: /healthz, reset_cmd: sleep 0.3", 1))
+	pause := "sleep 0.3"
+	if runtime.GOOS == "windows" {
+		pause = "ping -n 2 127.0.0.1" // it has no sleep; this takes a second
+	}
+	p.write("prescale.yaml", strings.Replace(settingsWith(t, p, ""), "healthcheck: /healthz", "healthcheck: /healthz, reset_cmd: "+pause, 1))
 	g := p.connect()
 
 	// Other requests are answered during a run, but a second run isn't started.
