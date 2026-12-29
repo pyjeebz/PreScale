@@ -15,7 +15,7 @@ Starts the app, waits for one request on PreScale's port (19090), passes it on, 
 | `--port` | The port the app listens on | From `target.base_url`, so 8080 |
 | `--flow` | A name for the recording | From the request's path: `/api/orders` becomes `api-orders` |
 
-Everything after `--` is the command that starts the app. It can be left out if `target.start_cmd` is set.
+A request that arrives before the app is ready waits for it. Everything after `--` is the command that starts the app. It can be left out if `target.start_cmd` is set.
 
 ### `prescale amplify [--at 100x] [--faults name] [--seed N] [--flow name]`
 
@@ -131,6 +131,8 @@ redact:                         # extra names to mask
 
 **AI services.** A call counts as an AI call if its host is in `llm_upstream_match`, or if its path ends in `/v1/messages`, `/chat/completions` or `/v1/responses`.
 
+**Commands.** `start_cmd` and `reset_cmd` run in `sh`, or in `cmd.exe` on Windows. There, write `%DATABASE_URL%` instead of `$DATABASE_URL`.
+
 **Databases.** PreScale looks for Postgres addresses in the environment, and then in `.env.development.local`, `.env.local`, `.env.development` and `.env`. It knows URLs such as `postgres://`, `postgresql+asyncpg://` and `jdbc:postgresql://`, settings such as `host=localhost dbname=shop`, and `PGHOST` with `PGPORT`. The app gets the same address with only the host and port changed, and without TLS. Drivers' own housekeeping, such as `SET`, `SELECT 1` and reads of Postgres's own tables, isn't recorded or delayed.
 
 ## The rules
@@ -183,7 +185,7 @@ When there is no result, the object has `status` set to `error`, with `exit_code
 
 ## The GitHub Action
 
-`uses: pyjeebz/PreScale@<version>` installs PreScale, runs one command, writes the result to the job summary and comments on the pull request. It runs on Linux and macOS machines. The recording has to be in the repository, and the app has to be ready to start: install its packages or build it in an earlier step.
+`uses: pyjeebz/PreScale@<version>` installs PreScale, runs one command, writes the result to the job summary and comments on the pull request. It runs on Linux and macOS machines, not on Windows ones. The recording has to be in the repository, and the app has to be ready to start: install its packages or build it in an earlier step.
 
 | Input | Meaning | Default |
 | --- | --- | --- |
@@ -239,10 +241,11 @@ Under load, the smallest number of copies has to break twice before it is report
 
 - Only HTTP servers can be tested. Put a script or an agent behind a route.
 - WebSockets, gRPC and other HTTP/2-only services aren't supported.
-- On macOS, Go apps ignore the certificate setting, so their HTTPS calls fail while recording. PreScale also can't notice calls that get past it there.
-- On Linux, a call that gets past PreScale to a service on the same machine can be too quick to notice.
+- On macOS and Windows, Go apps ignore the certificate setting, so their HTTPS calls fail while recording.
+- On macOS, PreScale can't notice calls that get past it.
+- On Linux and Windows, a call that gets past PreScale to a service on the same machine can be too quick to notice.
 - Postgres is the only database that PreScale controls. A replay lets the app use others, and can't order those calls.
-- An app that builds its database address from settings such as `DB_HOST` connects past PreScale. On Linux, a note says so. Set `PGHOST` or `DATABASE_URL` instead.
+- An app that builds its database address from settings such as `DB_HOST` connects past PreScale. On Linux and Windows, a note says so. Set `PGHOST` or `DATABASE_URL` instead.
 - PreScale recognises ordinary SQL. A change made inside a database function shows up as a read, such as `SELECT place_order`.
 - A signed webhook is turned away in a replay, because the signature is masked and the copies differ. Switch the check off in test mode.
 - A login route itself can't be replayed, because the password in its body is masked.
