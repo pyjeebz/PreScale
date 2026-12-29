@@ -1,0 +1,103 @@
+---
+title: "Test your own app with PreScale"
+sidebarTitle: "Your own app"
+description: "Record a request from your own Node, Python or Go app, choose what differs between copies, handle logins, and look for failures under load."
+---
+
+PreScale works with any app that is an HTTP server and starts with one command. You don't change its code. This guide goes from the first recording to a run that means something.
+
+## Record a request
+
+Start your app through PreScale. Everything after `--` is your own start command, and `--port` is the port that your app listens on.
+
+```bash
+prescale record --port 3000 -- npm start
+```
+
+Then send your app one normal request, but to port 19090 instead of its own:
+
+<Tabs>
+  <Tab title="Linux and macOS">
+    ```bash
+    curl -H 'Content-Type: application/json' -d '{"cart_id":"cart_1"}' http://127.0.0.1:19090/checkout
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    Invoke-RestMethod -Method Post -ContentType application/json -Body '{"cart_id":"cart_1"}' http://127.0.0.1:19090/checkout
+    ```
+  </Tab>
+</Tabs>
+
+PreScale passes the request on, saves it in `.prescale/flows`, and lists the outside calls that it caught.
+
+<Warning>
+  While recording, outside calls are real. Use test keys and made-up customers.
+</Warning>
+
+**Check the list.** If a call that you expect is missing, PreScale can't control it, and a replay could make it for real. [Which clients are caught](/reference/support#which-clients-are-caught) says what to change.
+
+## Look for failures
+
+```bash
+prescale amplify --at 50x --seed 1      # many requests at the same moment
+prescale amplify --faults webhook-dup   # the same request delivered twice
+prescale amplify --faults timeout       # answers that come too late
+```
+
+When a rule breaks, PreScale says which one, how to fix it, and how to run it again. [The rules](/reference/rules) and [the faults](/reference/faults) are listed in the reference.
+
+## Choose what differs between copies
+
+Copy 1 is your recorded request. In the others, IDs such as `cart_id` get a number on the end, so they are different customers.
+
+If your app looks IDs up and turns unknown ones away, all copies are sent the same, and a note says so. To choose the fields yourself, set `amplify.vary`:
+
+```yaml prescale.yaml
+schema_version: "1"
+amplify:
+  vary: [cart_id, email]
+```
+
+## Test a route that needs a login
+
+Secrets are never saved, so tell PreScale where to find one for replays. It reads the value from your environment each time.
+
+```yaml prescale.yaml
+schema_version: "1"
+target:
+  replay_headers:
+    authorization: "Bearer ${TEST_TOKEN}"
+```
+
+## Match the limits of the real service
+
+The pretend services allow 10 calls at once. If you know the limit of the service that you use, set it:
+
+```yaml prescale.yaml
+schema_version: "1"
+limits:
+  max_in_flight: 25     # calls at once
+  rpm: 500              # calls per minute
+  retry_after_ms: 2000  # how long a 429 asks the app to wait
+```
+
+`prescale init` writes a `prescale.yaml` with the settings that people change most. [Settings](/reference/settings) lists them all.
+
+## Test an AI agent
+
+Put the agent behind a route, such as `POST /run`, and record one question. Calls to OpenAI and Anthropic are recognised. For another provider, add its host to `seams.llm_upstream_match`.
+
+```bash
+prescale amplify --faults server-error
+```
+
+This makes each recorded call fail in turn, including the tools that the agent uses. A common bug: the model is never told that a tool failed, so it asks for the same one again and again.
+
+## Fix it and prove it
+
+```bash
+prescale replay --seed 4819
+```
+
+Rebuild your app first if it is compiled. Exit code 0 is the only one that means fixed. If the result is [inconclusive](/reference/results#why-a-run-is-inconclusive), the change probably kept your app from reaching the code under test.
