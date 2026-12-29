@@ -1,0 +1,48 @@
+# PreScale
+
+> A command line tool that finds what breaks when an HTTP app goes from one request to many. It records one working request, replays copies with the app's outside calls answered from the recording, and gives a seed that reproduces each failure.
+
+Use only the commands and flags on this page. There are no others.
+
+### Commands
+
+- `prescale record [--port N] [--flow name] -- <command>`: starts the app and waits. Then send the app one normal request through http://127.0.0.1:19090. Run it in the background, because it waits for that request.
+- `prescale amplify [--at 100x] [--faults name] [--seed N] [--flow name] --json`: finds the smallest number of copies that breaks a rule.
+- `prescale replay --seed N --json`: runs a saved failure against the code as it is now.
+- `prescale mcp`: the same as tools, for agents that speak MCP.
+- `prescale init`: writes a starter prescale.yaml.
+
+Fault profiles: load-threshold (the default, no faults), webhook-dup, timeout, disconnect, rate-limit, server-error. More can be defined in prescale.yaml.
+
+### Exit codes
+
+- 0 pass: every rule held.
+- 1 fail: a rule broke. The seed is saved.
+- 2 usage: fix the command or prescale.yaml.
+- 3 environment: the app crashed or can't be reached.
+- 4 inconclusive: nothing was proved. This is NOT a pass. Never report it as fixed.
+
+### The repair loop
+
+1. `prescale amplify --at 100x --json`. Also try `--faults webhook-dup` and `--faults timeout`.
+2. On exit code 1, read `violations[].message` and `violations[].recovery_hint`. `config.breaking_concurrency` is the smallest number of copies that fails. `outcome.trigger` is the cause: load, fault(<type>) or none.
+3. Fix the app's code. Rebuild it if it is compiled.
+4. `prescale replay --seed N --json` with the seed from step 1.
+5. Only exit code 0 means fixed. On 1, go back to step 2. On 4, read `advice`: the change probably kept the app from reaching the code under test.
+
+Don't raise the limits or relax the rules in prescale.yaml to get a pass, and don't delete the seed.
+
+### JSON fields that matter
+
+status, exit_code, seed, config.breaking_concurrency, outcome.trigger, outcome.reason, passed_up_to, violations, minimal_trace_ref (the file with every event), replay_command, advice, notes. An error has status "error", error and hint.
+
+### Rules a run can break
+
+- duplicate_side_effect: a POST or PATCH happened more often than recorded. Usual fix: one stable Idempotency-Key for every try.
+- retry_amplification: too many tries of one call. Usual fix: wait as long as Retry-After says, and stop after 2 or 3 tries.
+- agent_loop_runaway: a model kept asking for the same tool. Usual fix: send tool errors back to the model, and end the loop after a few failures.
+
+## Docs
+
+- [README](../README.md): what it is, a quickstart, and which HTTP clients are caught
+- [Reference](reference.md): every flag, setting, JSON field and inconclusive reason
