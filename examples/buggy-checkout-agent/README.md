@@ -32,6 +32,24 @@ Bug 1 also appears when the same checkout is delivered twice.
 
 `go test ./examples/buggy-checkout-agent` checks that all three bugs are still there.
 
+## Find them with PreScale
+
+Build both, then record each request once. `record` waits until you send the request to port 19090.
+
+```bash
+go build -o prescale ./cmd/prescale && go build -o shop ./examples/buggy-checkout-agent
+./prescale record -- ./shop     # then: curl -d '{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}' http://127.0.0.1:19090/checkout
+./prescale record -- ./shop     # then: curl -d '{"question":"Is the blue mug in stock?"}' http://127.0.0.1:19090/agent
+```
+
+| Bug | Command | Result |
+| --- | --- | --- |
+| 1 | `./prescale amplify --flow checkout --faults webhook-dup` | Breaks at 1 copy, `duplicate_side_effect` on `POST /v1/orders` |
+| 2 | `./prescale amplify --flow checkout --at 100x` | Breaks at 11 copies, `retry_amplification` on `POST /v1/charges` |
+| 3 | `./prescale amplify --flow agent --faults server-error` | Breaks at 1 copy, `agent_loop_runaway` for the tool `check_stock` |
+
+Each one prints a seed. Fix the bug, build the shop again, and run `./prescale replay --seed <seed>`.
+
 ## Settings
 
 `PAYMENTS_URL`, `ORDERS_URL`, `INVENTORY_URL` and `LLM_URL` point the shop at other services. `-addr` and `-fake-addr` change the ports.
