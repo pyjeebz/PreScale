@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"strings"
 	"sync"
@@ -26,6 +27,9 @@ type shop struct {
 	orderTimeout time.Duration
 	// free skips the payment, so that all orders are made at once.
 	free bool
+	// late requests give up 11 to 14 ms after orderTimeout, as on a machine that stalls. That
+	// is more than marginMS.
+	late bool
 }
 
 func (a shop) call(ctx context.Context, op string) Answer {
@@ -55,7 +59,11 @@ func (a shop) checkout(ctx context.Context, _ int) string {
 	for range 2 {
 		attempt, cancel := context.WithCancel(ctx)
 		if a.orderTimeout > 0 {
-			attempt, cancel = context.WithTimeout(ctx, a.orderTimeout)
+			timeout := a.orderTimeout
+			if a.late {
+				timeout += 11*time.Millisecond + rand.N(3*time.Millisecond)
+			}
+			attempt, cancel = context.WithTimeout(ctx, timeout)
 		}
 		ans = a.call(attempt, "POST /orders")
 		err := attempt.Err()
@@ -185,6 +193,19 @@ func TestSameSeedSameEvents(t *testing.T) {
 			}
 			wg.Wait()
 		})
+	}
+}
+
+// Several requests can give up at the same moment. When they say so is up to the machine,
+// and must not change what happens next.
+func TestGivingUpTogether(t *testing.T) {
+	opts := Options{Seed: 4819, Limits: config.Limits{SlowAbove: 2, SlowStepMS: 100}}
+	app := shop{orderTimeout: 250 * time.Millisecond, free: true, late: true}
+	want := run(t, opts, app, 6)
+	for i := range 12 {
+		if got := run(t, opts, app, 6); !reflect.DeepEqual(got, want) {
+			t.Errorf("run %d differs:\n%s", i+2, diff(want.Events, got.Events))
+		}
 	}
 }
 
