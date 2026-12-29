@@ -8,21 +8,20 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/pyjeebz/prescale/internal/config"
+	"github.com/pyjeebz/prescale/internal/mcp"
 	"github.com/pyjeebz/prescale/internal/redact"
+	"github.com/pyjeebz/prescale/internal/report"
 	"github.com/pyjeebz/prescale/internal/runner"
 	"github.com/pyjeebz/prescale/internal/store"
 )
-
-// exits maps a run's status to its exit code.
-var exits = map[store.Status]int{
-	store.StatusPass: exitPass, store.StatusFail: exitFail, store.StatusInconclusive: exitInconclusive,
-}
 
 func (a *app) record(args []string) (int, error) {
 	ours, command, found := splitCommand(args)
@@ -93,7 +92,7 @@ func (a *app) amplify(args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	f, err := pickFlow(r.Store, *flow, r.Config.Flow)
+	f, err := runner.PickFlow(r.Store, *flow, r.Config.Flow)
 	if err != nil {
 		return 0, err
 	}
@@ -102,7 +101,7 @@ func (a *app) amplify(args []string) (int, error) {
 		return 0, err
 	}
 	a.showResult(res, false)
-	return exits[res.Run.Status], nil
+	return report.ExitCode(res.Run.Status), nil
 }
 
 func (a *app) replay(args []string) (int, error) {
@@ -120,14 +119,14 @@ func (a *app) replay(args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	run, err := r.Store.LoadRun(*seed)
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, usageErr(savedSeeds(r.Store), "replay: no saved run for seed %d in %s", *seed, store.DefaultDir)
-	}
+	run, err := runner.PickSeed(r.Store, *seed)
 	if err != nil {
-		return 0, usageErr("", "replay: %v", err)
+		if e := (*runner.Error)(nil); errors.As(err, &e) {
+			err = usageErr(e.Hint, "replay: %s", e.Msg)
+		}
+		return 0, err
 	}
-	f, err := pickFlow(r.Store, run.FlowName, "")
+	f, err := runner.PickFlow(r.Store, run.FlowName, "")
 	if err != nil {
 		return 0, err
 	}
@@ -136,14 +135,24 @@ func (a *app) replay(args []string) (int, error) {
 		return 0, err
 	}
 	a.showResult(res, true)
-	return exits[res.Run.Status], nil
+	return report.ExitCode(res.Run.Status), nil
 }
 
+// mcp serves coding agents until they close stdin.
 func (a *app) mcp(args []string) (int, error) {
-	if err := a.parse(flag.NewFlagSet("mcp", flag.ContinueOnError), args); err != nil {
+	fl := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	configPath := configFlag(fl)
+	if err := a.parse(fl, args); err != nil {
 		return 0, err
 	}
-	return 0, usageErr("use record, amplify and replay with --json", "mcp isn't built yet")
+	// When the agent's program dies, its terminal and pipes close. Either would normally
+	// kill us on the spot and leave the app under test running, so take the news calmly.
+	ctx, stop := signal.NotifyContext(a.ctx, syscall.SIGHUP)
+	defer stop()
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+
+	s := &mcp.Server{Version: version, Open: func() (*runner.Runner, error) { return a.runner(*configPath) }}
+	return exitPass, s.Serve(ctx, os.Stdin, a.stdout)
 }
 
 func (a *app) version(args []string) (int, error) {
@@ -203,53 +212,6 @@ func (a *app) runner(configPath string) (*runner.Runner, error) {
 		// Progress goes to stderr, so that stdout holds only the result.
 		Progress: func(format string, args ...any) { fmt.Fprintf(a.stderr, format+"\n", args...) },
 	}, nil
-}
-
-// pickFlow finds the flow to run: the one asked for, the one in the settings, or
-// the only one there is.
-func pickFlow(st *store.Store, asked, configured string) (store.Flow, error) {
-	names, err := st.Flows()
-	if err != nil {
-		return store.Flow{}, err
-	}
-	name := asked
-	if name == "" {
-		name = configured
-	}
-	if name == "" {
-		switch len(names) {
-		case 0:
-			return store.Flow{}, usageErr("prescale record -- ./my-app", "no recorded flows yet")
-		case 1:
-			name = names[0]
-		default:
-			return store.Flow{}, usageErr("--flow "+names[0], "there are %d flows, so choose one: %s", len(names), strings.Join(names, ", "))
-		}
-	}
-	f, err := st.LoadFlow(name)
-	if errors.Is(err, store.ErrNotFound) {
-		hint := "prescale record --flow " + name + " -- ./my-app"
-		if len(names) > 0 {
-			hint = "one of these flows: " + strings.Join(names, ", ")
-		}
-		return f, usageErr(hint, "no recorded flow named %q", name)
-	}
-	if err != nil {
-		return f, usageErr("", "%v", err)
-	}
-	return f, nil
-}
-
-func savedSeeds(st *store.Store) string {
-	seeds, err := st.Seeds()
-	if err != nil || len(seeds) == 0 {
-		return "prescale amplify"
-	}
-	list := make([]string, len(seeds))
-	for i, s := range seeds {
-		list[i] = strconv.FormatInt(s, 10)
-	}
-	return "one of these saved seeds: " + strings.Join(list, ", ")
 }
 
 func seedFlag(dst **int64) func(string) error {
