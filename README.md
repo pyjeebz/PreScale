@@ -40,7 +40,7 @@ go build -o prescale ./cmd/prescale
 go build -o shop ./examples/buggy-checkout-agent
 ```
 
-The example is a small shop with three bugs planted on purpose. It works offline.
+The example is a small shop with three bugs planted on purpose. It works offline. On Windows, build `prescale.exe` and `shop.exe`, and send the request with `Invoke-RestMethod`, as shown [below](#use-it-on-your-own-app).
 
 **1. Record one request that works.** PreScale starts the app and waits.
 
@@ -76,13 +76,21 @@ The storm is gone. The note is honest about what's left: one customer still sees
 
 ## Install it
 
-There is no release yet, so build it as above. Once there is one, this installs it on Linux and macOS, and in WSL2 on Windows:
+There is no release yet, so build it as above. Once there is one, these install it.
+
+Linux, macOS and WSL:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.sh | sh
 ```
 
-It checks the download and puts `prescale` in `~/.local/bin`. It never uses `sudo`. Set `PRESCALE_INSTALL_DIR` to choose another folder, or `PRESCALE_VERSION` for an older release.
+Windows 10 and 11, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/pyjeebz/PreScale/main/install.ps1 | iex
+```
+
+Both check the download, and neither asks for administrator rights. `prescale` goes in `~/.local/bin`, or in `%LOCALAPPDATA%\Programs\prescale` on Windows, where that folder is also added to your `PATH`. Set `PRESCALE_INSTALL_DIR` to choose another folder, or `PRESCALE_VERSION` for an older release.
 
 ## Use it on your own app
 
@@ -92,6 +100,8 @@ Your app has to be an HTTP server that you can start with one command.
 prescale record --port 3000 -- npm start      # the port your app listens on
 prescale amplify --at 50x
 ```
+
+While `record` waits, send your app one normal request through port 19090. In PowerShell, that can be `Invoke-RestMethod -Method Post -ContentType application/json -Body '{"cart_id":"cart_1"}' http://127.0.0.1:19090/checkout`.
 
 `prescale init` writes a `prescale.yaml` with the settings people change most. Every setting is in [docs/reference.md](docs/reference.md).
 
@@ -107,7 +117,7 @@ prescale amplify --at 50x
 | Go: an `http.Transport` of your own | Only with `Proxy: http.ProxyFromEnvironment` |
 | WebSockets, gRPC and other HTTP/2-only services | No |
 
-On Linux, PreScale also watches for connections that get past it. If your app reaches the internet directly, PreScale stops the run and says where the connection went, because copies of that call would be real. On macOS it can't watch, so check that `record` lists every call you expect.
+On Linux and Windows, PreScale also watches for connections that get past it. If your app reaches the internet directly, PreScale stops the run and says where the connection went, because copies of that call would be real. On macOS it can't watch, so check that `record` lists every call you expect.
 
 **Logins.** Secrets are never saved, so tell PreScale where to find one for replays:
 
