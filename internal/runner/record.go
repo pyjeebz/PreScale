@@ -63,6 +63,7 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 		return Recorded{}, err
 	}
 	defer p.stop()
+	rec.Ready()
 	r.say("the app is ready")
 	r.say("now send one normal request to %s instead of port %d", proxy.URL(), o.Port)
 
