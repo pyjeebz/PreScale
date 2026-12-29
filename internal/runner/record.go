@@ -35,6 +35,11 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 	if r.Config.Seams.HTTPProxyPort == o.Port {
 		return Recorded{}, usageErr("change seams.http_proxy_port in prescale.yaml", "the app and PreScale can't both use port %d", o.Port)
 	}
+	// Rows from an earlier run could make the app stop halfway, as in "already ordered". Then
+	// the recording would lack the calls that a replay, which starts clean, does make.
+	if err := r.reset(ctx); err != nil {
+		return Recorded{}, err
+	}
 	app := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(o.Port)}
 	rec := httpseam.NewRecorder(app, r.Config.Target.Healthcheck, r.Config.Seams.LLMUpstreamMatch)
 	proxy, env, tmp, err := r.openProxy("127.0.0.1:"+strconv.Itoa(r.Config.Seams.HTTPProxyPort), rec.Inbound(), rec.Outbound())
@@ -43,6 +48,16 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 		return Recorded{}, err
 	}
 	defer proxy.Close()
+	ours := proxy.Ports()
+	database, far, err := r.openDatabase()
+	if err != nil {
+		return Recorded{}, envErr("", "can't open a port for the database: %v", err)
+	}
+	if database != nil {
+		defer database.Close()
+		database.Use(recordStatements(rec))
+		env, ours = append(env, database.Env()...), append(ours, database.Ports()...)
+	}
 	p, err := r.startApp(ctx, o.Command, o.Port, env, r.AppOutput)
 	if err != nil {
 		return Recorded{}, err
@@ -53,7 +68,7 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
-	out := watch(p, proxy.Ports(), func() {})
+	out := watch(p, ours, func() {})
 	go func() {
 		select {
 		case <-p.exited:
@@ -89,9 +104,11 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 	if err != nil {
 		return Recorded{}, envErr("", "can't save the flow: %v", err)
 	}
-	notes := r.recordNotes(flow)
-	if nearby != "" {
-		notes = append(notes, nearby)
+	notes := append(r.recordNotes(flow), nearby...)
+	for _, note := range []string{farNote(far), r.resetNote(flow)} {
+		if note != "" {
+			notes = append(notes, note)
+		}
 	}
 	return Recorded{Flow: flow, Path: path, Notes: notes}, nil
 }
