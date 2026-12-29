@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -117,6 +118,7 @@ func TestRecordThenPlay(t *testing.T) {
 
 			appURL, _ := url.Parse(app.URL)
 			rec := NewRecorder(appURL, "/healthz", nil)
+			rec.Ready()
 			rec.transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // the pretend API's own certificate
 			p := listen(t, ca, rec.Inbound(), rec.Outbound())
 			appClient = clientVia(t, p, ca)
@@ -223,6 +225,7 @@ func TestRecorderNoticesParallelCalls(t *testing.T) {
 		defer app.Close()
 		appURL, _ := url.Parse(app.URL)
 		rec := NewRecorder(appURL, "", nil)
+		rec.Ready()
 		p := listen(t, ca, rec.Inbound(), rec.Outbound())
 		client = clientVia(t, p, ca)
 		send(t, http.DefaultClient, "GET", p.URL()+"/", "")
@@ -250,6 +253,44 @@ func TestCallIsOverBeforeItsLastByteIsPassedOn(t *testing.T) {
 	}
 }
 
+// Our port is open before the app's. A script may not wait for the message that says so.
+func TestEarlyRequestWaitsForTheApp(t *testing.T) {
+	addr := freeAddr(t)
+	rec := NewRecorder(&url.URL{Scheme: "http", Host: addr}, "", nil)
+	p := listen(t, newCA(t), rec.Inbound(), rec.Outbound())
+	status := make(chan int)
+	go func() {
+		resp, err := http.Get(p.URL() + "/early")
+		if err != nil {
+			status <- 0
+			return
+		}
+		resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	select {
+	case got := <-status:
+		t.Fatalf("it was answered with %d before the app was there", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), ReadHeaderTimeout: time.Second}
+	go func() { _ = app.Serve(l) }()
+	defer app.Close()
+	rec.Ready()
+	if got := <-status; got != http.StatusOK {
+		t.Errorf("the app's answer was %d", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if got, err := rec.Wait(ctx); err != nil || !strings.HasSuffix(got.Trigger.Request.URL, "/early") {
+		t.Errorf("recorded %q, %v", got.Trigger.Request.URL, err)
+	}
+}
+
 func TestPlayerNeverCallsOut(t *testing.T) {
 	called := false
 	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
@@ -269,6 +310,7 @@ func TestPlayerNeverCallsOut(t *testing.T) {
 func TestRecorderReportsTrouble(t *testing.T) {
 	dead, _ := url.Parse("http://127.0.0.1:1")
 	rec := NewRecorder(dead, "", nil)
+	rec.Ready()
 	p := listen(t, newCA(t), rec.Inbound(), rec.Outbound())
 	if resp, _ := send(t, http.DefaultClient, "GET", p.URL()+"/", ""); resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status = %d", resp.StatusCode)
