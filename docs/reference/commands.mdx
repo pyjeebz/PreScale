@@ -1,0 +1,73 @@
+---
+title: "PreScale commands and flags"
+sidebarTitle: "Commands"
+description: "Every PreScale command with its flags and defaults: record, amplify, replay, mcp, init and version. All of them except mcp can print JSON."
+---
+
+PreScale has six commands. Every one except `mcp` takes `--json`. Those that read settings take `--config <file>`, and use `prescale.yaml` without it, if there is one.
+
+## record
+
+```bash
+prescale record [--port N] [--flow name] -- <command>
+```
+
+Starts your app, waits for one request on PreScale's port (19090), passes it on, and saves it with the calls that it caused. A request that arrives before the app is ready waits for it. A reply of 400 or above isn't saved.
+
+| Flag | Meaning | Default |
+| --- | --- | --- |
+| `--port` | The port that the app listens on | From `target.base_url`, so 8080 |
+| `--flow` | A name for the recording | From the request's path: `/api/orders` becomes `api-orders` |
+
+Everything after `--` is the command that starts the app. You can leave it out if `target.start_cmd` is set.
+
+## amplify
+
+```bash
+prescale amplify [--at 100x] [--faults name] [--seed N] [--flow name]
+```
+
+Looks for the smallest number of copies that breaks a rule. It doubles the number until something breaks, then narrows it down.
+
+| Flag | Meaning | Default |
+| --- | --- | --- |
+| `--at` | Try up to this many copies at once, from `1x` to `1000x` | `amplify.default_multiplier`; 1 with a fault profile |
+| `--faults` | A [fault profile](/reference/faults) | `amplify.fault_profile` |
+| `--seed` | Fixes the schedule | Random, and printed |
+| `--flow` | The recording to use | The only one, or `flow` in the settings |
+
+A failure is saved as `.prescale/<seed>.json`. Another failure with the same seed replaces it.
+
+## replay
+
+```bash
+prescale replay --seed N
+```
+
+Runs a saved failure again, against the code as it is now. It uses the limits and faults that the failure was found with, even if `prescale.yaml` has changed since.
+
+## mcp
+
+```bash
+prescale mcp
+```
+
+Serves [four tools to a coding agent](/guides/coding-agents) over stdin and stdout. It works with MCP versions 2025-06-18, 2025-11-25 and 2026-07-28.
+
+Only one run goes at a time. A run stops when the agent cancels it, when it takes longer than `max_seconds` (120 unless the agent asks for more), or when the agent's program ends.
+
+## init
+
+```bash
+prescale init
+```
+
+Writes a starter `prescale.yaml`. It never overwrites one.
+
+## version
+
+```bash
+prescale version
+```
+
+Prints the version.
