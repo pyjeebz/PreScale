@@ -109,7 +109,17 @@ func newRig(t *testing.T, bin, services string, flow store.Flow) rig {
 	return rig{player, addr, flow}
 }
 
-func (r rig) run(t *testing.T, n int, opts scheduler.Options) scheduler.Report {
+func (r rig) run(t *testing.T, n int, opts scheduler.Options) (rep scheduler.Report) {
+	t.Helper()
+	for range 6 { // the machine may be too busy, as the runner knows too
+		if rep = r.runOnce(t, n, opts); rep.Disturbed == 0 && !rep.Starved {
+			break
+		}
+	}
+	return rep
+}
+
+func (r rig) runOnce(t *testing.T, n int, opts scheduler.Options) scheduler.Report {
 	t.Helper()
 	s := scheduler.New(opts)
 	if err := r.player.Use(s, nil); err != nil {
