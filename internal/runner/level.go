@@ -34,6 +34,7 @@ type bench struct {
 	proxy    *httpseam.Proxy
 	env      []string
 	tmp      string
+	nearby   string // a note about calls that got past the proxy
 }
 
 func (r *Runner) newBench(flow store.Flow) (b *bench, err error) {
@@ -87,15 +88,15 @@ func (r *Runner) openProxy(addr string, in, out http.Handler) (*httpseam.Proxy, 
 	if err != nil {
 		return nil, nil, "", err
 	}
-	bundle, err := ca.WriteBundle(tmp)
-	if err != nil {
-		return nil, nil, tmp, err
-	}
 	p, err := httpseam.Listen(addr, ca, in, out)
 	if err != nil {
 		return nil, nil, tmp, envErr("set seams.http_proxy_port in prescale.yaml to a free port", "can't open PreScale's port: %v", err)
 	}
-	return p, append(os.Environ(), httpseam.Env(p.URL(), bundle)...), tmp, nil
+	env, err := p.Env(tmp)
+	if err != nil {
+		return nil, nil, tmp, errors.Join(err, p.Close())
+	}
+	return p, append(os.Environ(), env...), tmp, nil
 }
 
 func (b *bench) close() {
@@ -191,10 +192,16 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 		case <-ctx.Done():
 		}
 	}()
+	out := watch(app, b.proxy.Ports(), cancel)
 	trigger := b.flow.Trigger.Request
 	rep, err := s.Run(ctx, operation(trigger), n, func(ctx context.Context, request int) string {
 		return b.send(ctx, copies, request)
 	})
+	note, escaped := out.stop()
+	if escaped != nil {
+		return rep, escaped
+	}
+	b.nearby = cmp.Or(b.nearby, note)
 	if !app.running() {
 		err := r.crashed(app, fmt.Sprintf("the app crashed with %s, seed %d", p.with(n), p.seed))
 		if e := (*Error)(nil); errors.As(err, &e) && len(p.faults) > 0 {
