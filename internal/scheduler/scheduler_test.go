@@ -81,19 +81,21 @@ func (a shop) checkout(ctx context.Context, _ int) string {
 func limits() config.Limits { return config.Limits{MaxInFlight: 10, RetryAfterMS: 200} }
 
 // fair repeats a run while the machine is too busy for it, as the runner does.
-func fair(once func() Report) (rep Report) {
-	for range 6 {
+func fair(t *testing.T, once func() Report) (rep Report) {
+	const tries = 6
+	for range tries {
 		if rep = once(); rep.Disturbed == 0 && !rep.Starved {
-			break
+			return rep
 		}
 	}
+	t.Logf("the machine was too busy %d times in a row (starved %v, disturbed %d)", tries, rep.Starved, rep.Disturbed)
 	rep.Starved = false // it is about the machine, so it can differ between equal runs
 	return rep
 }
 
 func run(t *testing.T, opts Options, a shop, n int) Report {
 	t.Helper()
-	return fair(func() Report { return runOnce(t, opts, a, n) })
+	return fair(t, func() Report { return runOnce(t, opts, a, n) })
 }
 
 func runOnce(t *testing.T, opts Options, a shop, n int) Report {
@@ -277,7 +279,7 @@ func db(ctx context.Context, s *Scheduler, conn string, patience time.Duration) 
 
 func TestDatabasePool(t *testing.T) {
 	waits := func(n int, patience time.Duration) (longest int64, rep Report) {
-		rep = fair(func() Report {
+		rep = fair(t, func() Report {
 			s := New(Options{Seed: 7, Limits: config.Limits{DBPool: 3}})
 			var next atomic.Int64
 			rep, err := s.Run(t.Context(), "POST /buy", n, func(ctx context.Context, _ int) string {
@@ -335,7 +337,7 @@ func TestClosedConnectionGivesItsPlaceBack(t *testing.T) {
 // schedule.
 func TestTimingIgnoresWhatChangesOnEveryRun(t *testing.T) {
 	once := func(stamp int) []store.Event {
-		rep := fair(func() Report {
+		rep := fair(t, func() Report {
 			s := New(Options{Seed: 3, Limits: limits()})
 			rep, err := s.Run(t.Context(), "POST /buy", 12, func(ctx context.Context, r int) string {
 				for _, op := range []string{"POST /a", "POST /b"} {
@@ -364,7 +366,7 @@ func TestTimingIgnoresWhatChangesOnEveryRun(t *testing.T) {
 // An app with one connection hands it to the next request before it replies to the last
 // one. Nothing in the statement says who sends it.
 func TestConnectionHandedToTheNextRequest(t *testing.T) {
-	rep := fair(func() Report {
+	rep := fair(t, func() Report {
 		s := New(Options{Seed: 1, Limits: config.Limits{DBPool: 5}})
 		pool := make(chan bool, 1)
 		pool <- true
@@ -470,7 +472,7 @@ func TestPerMinuteLimit(t *testing.T) {
 }
 
 func TestParallelCallsBelongToTheirRequest(t *testing.T) {
-	rep := fair(func() Report {
+	rep := fair(t, func() Report {
 		s := New(Options{Seed: 9, Parallel: true})
 		rep, err := s.Run(context.Background(), "GET /page", 5, func(ctx context.Context, _ int) string {
 			var wg sync.WaitGroup
