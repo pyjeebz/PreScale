@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pyjeebz/prescale/internal/testport"
 )
 
 // project is a folder with a private copy of the example shop, so a test can break and
@@ -29,18 +30,9 @@ type project struct {
 func newProject(t *testing.T) *project {
 	t.Helper()
 	p := &project{t: t, dir: t.TempDir(), original: map[string]string{}}
-	var ports []string
-	for range 3 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-		ports = append(ports, l.Addr().String())
-	}
-	p.app, p.services, p.prescale = ports[0], ports[1], ports[2]
-	_, port, _ := net.SplitHostPort(p.prescale)
-	settings := fmt.Sprintf("schema_version: \"1\"\ntarget: { base_url: \"http://%s\", healthcheck: /healthz }\nseams: { http_proxy_port: %s }\n", p.app, port)
+	port := testport.Pick(t)
+	p.app, p.services, p.prescale = testport.Addr(testport.Pick(t)), testport.Addr(testport.Pick(t)), testport.Addr(port)
+	settings := fmt.Sprintf("schema_version: \"1\"\ntarget: { base_url: \"http://%s\", healthcheck: /healthz }\nseams: { http_proxy_port: %d }\n", p.app, port)
 	p.write("prescale.yaml", settings)
 	p.write("src/go.mod", "module shop\n\ngo 1.26\n")
 	files, err := filepath.Glob("../../examples/buggy-checkout-agent/*.go")
@@ -76,7 +68,7 @@ func (p *project) write(name, content string) {
 
 func (p *project) build() {
 	p.t.Helper()
-	cmd := exec.Command("go", "build", "-o", "../shop", ".")
+	cmd := exec.Command("go", "build", "-o", "../shop.exe", ".")
 	cmd.Dir = filepath.Join(p.dir, "src")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		p.t.Fatalf("build: %v\n%s", err, out)
@@ -106,7 +98,7 @@ func (p *project) record(path, body string) {
 	a := &app{ctx: context.Background(), dir: p.dir, stdout: out, stderr: errOut}
 	code := make(chan int, 1)
 	go func() {
-		code <- a.run([]string{"record", "--", "./shop", "-addr", p.app, "-fake-addr", p.services})
+		code <- a.run([]string{"record", "--", "./shop.exe", "-addr", p.app, "-fake-addr", p.services})
 	}()
 	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(errOut.String(), "now send"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
