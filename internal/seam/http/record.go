@@ -235,7 +235,20 @@ func (r *Recorder) forward(w http.ResponseWriter, req *http.Request, target *url
 				return nil
 			}
 			ex.Response = store.Response{Status: resp.StatusCode, Header: cleanHeader(resp.Header, "Content-Length")}
-			t := &tee{ReadCloser: resp.Body, left: resp.ContentLength, done: func(b []byte, err error) {
+			// An app can act as soon as it has the start of an answer. That must not look like two
+			// calls at the same time, so take all of it first, unless it is being streamed.
+			if resp.ContentLength >= 0 {
+				b, err := readBody(resp.Body)
+				resp.Body.Close()
+				if err != nil {
+					return err
+				}
+				ex.Response.Body, ex.DurationMS = b, time.Since(began).Milliseconds()
+				resp.Body = io.NopCloser(bytes.NewReader(b))
+				done(ex)
+				return nil
+			}
+			resp.Body = &tee{ReadCloser: resp.Body, done: func(b []byte, err error) {
 				ex.Response.Body = b
 				ex.DurationMS = time.Since(began).Milliseconds()
 				if err != nil {
@@ -243,10 +256,6 @@ func (r *Recorder) forward(w http.ResponseWriter, req *http.Request, target *url
 				}
 				done(ex)
 			}}
-			if t.left == 0 {
-				t.finish(nil)
-			}
-			resp.Body = t
 			return nil
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) { fail(err) },
@@ -267,12 +276,9 @@ func (h *heldWriter) WriteHeader(code int) {
 // Unwrap lets the server's Flush be found.
 func (h *heldWriter) Unwrap() http.ResponseWriter { return h.ResponseWriter }
 
-// tee keeps a copy of a body as it is read, and reports it once at the end. When the
-// length is known, that is before the last bytes are passed on. An app that has them may
-// make its next call at once, and that must not look like two calls at the same time.
+// tee keeps a copy of a body as it is read, and reports it once at the end.
 type tee struct {
 	io.ReadCloser
-	left int64 // bytes to come, or below 0 if that isn't known
 	copy []byte
 	done func([]byte, error)
 	once sync.Once
@@ -282,11 +288,6 @@ func (t *tee) Read(p []byte) (int, error) {
 	n, err := t.ReadCloser.Read(p)
 	if len(t.copy) <= maxBody {
 		t.copy = append(t.copy, p[:n]...)
-	}
-	if t.left > 0 {
-		if t.left -= int64(n); t.left <= 0 {
-			t.finish(nil)
-		}
 	}
 	if err != nil {
 		if errors.Is(err, io.EOF) {
