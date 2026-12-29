@@ -1,0 +1,124 @@
+---
+title: "Find and fix your first bug"
+sidebarTitle: "Quickstart"
+description: "Build PreScale, find three planted bugs in a small example shop, then fix one and prove the fix. It takes about five minutes and works offline."
+---
+
+In this quickstart, PreScale tests a small shop that works for one customer and has three bugs planted on purpose. The shop's payment, order, stock and AI services are pretend ones inside the same program, so nothing here can charge a card.
+
+You need [Go](https://go.dev/dl/) 1.26 or later, because the example is built from source.
+
+<Steps>
+  <Step title="Build PreScale and the shop">
+    <Tabs>
+      <Tab title="Linux and macOS">
+        ```bash
+        git clone https://github.com/pyjeebz/PreScale && cd PreScale
+        go build -o prescale ./cmd/prescale
+        go build -o shop ./examples/buggy-checkout-agent
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        git clone https://github.com/pyjeebz/PreScale; cd PreScale
+        go build -o prescale.exe ./cmd/prescale
+        go build -o shop.exe ./examples/buggy-checkout-agent
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+  <Step title="Record one request that works">
+    PreScale starts the shop and waits for a request.
+
+    ```bash
+    ./prescale record -- ./shop
+    ```
+
+    In a second terminal, buy a mug. Port 19090 is PreScale, which passes the request on to the shop.
+
+    <Tabs>
+      <Tab title="Linux and macOS">
+        ```bash
+        curl -d '{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}' http://127.0.0.1:19090/checkout
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        Invoke-RestMethod -Method Post -Body '{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}' http://127.0.0.1:19090/checkout
+        ```
+      </Tab>
+    </Tabs>
+
+    The first terminal shows what was recorded:
+
+    ```console
+    recorded "checkout": POST http://127.0.0.1:8080/checkout, with 2 outside calls
+      http  POST http://payments.localhost:9099/v1/charges
+      http  POST http://orders.localhost:9099/v1/orders
+    saved  .prescale/flows/checkout.json  (0 secrets masked)
+    next:  prescale amplify --at 100x
+    ```
+  </Step>
+  <Step title="Send many customers at once">
+    ```bash
+    ./prescale amplify --at 100x --seed 4819
+    ```
+
+    PreScale doubles the number of copies until something breaks, then narrows it down. The pretend payment service allows 10 calls at once, so the 11th gets a 429, which means "too many requests". The shop then asks again at once, 12 times.
+
+    ```console
+    FAIL  seed 4819  breaks at 11 copies  cause: load, over the limit of 10 calls at once  (1.3s)
+          fine with up to 10
+
+          retry_amplification  (http, req_7)
+            One request called POST /v1/charges 12 times. The limit is 3x.
+            fix: After a 429, wait as long as Retry-After says before trying again, and stop after 2 or 3 tries.
+    ```
+  </Step>
+  <Step title="Fix it, and prove it">
+    In `examples/buggy-checkout-agent/checkout.go`, change `chargeAttempts` from 12 to 3. Build the shop again with the command from step 1, then run the same failure again:
+
+    ```console
+    $ ./prescale replay --seed 4819
+    PASS  seed 4819  11 copies at once  (0.2s)
+          most calls at once to one service: 11
+          The same trouble happened again, and every rule held.
+          note: 1 of 11 requests got an error reply. No rule covers that, but your users would see it.
+    ```
+
+    The storm is gone. The note is honest about what's left: one customer still sees an error, because the shop gives up without waiting.
+  </Step>
+</Steps>
+
+## Find the other two
+
+The second bug shows when the same checkout is delivered twice, as payment webhooks often are:
+
+```console
+$ ./prescale amplify --faults webhook-dup --seed 7
+FAIL  seed 7  breaks at 1 copy  cause: fault(duplicate_webhook)  (0.2s)
+
+      duplicate_side_effect  (http, req_1)
+        One request made POST /v1/orders happen twice. It should happen once. The same request was delivered twice.
+```
+
+The third is in the shop's AI agent. Record a question first, by running `./prescale record -- ./shop` again and sending this from the second terminal:
+
+```bash
+curl -d '{"question":"Is the blue mug in stock?"}' http://127.0.0.1:19090/agent
+```
+
+Then make one outside call fail:
+
+```console
+$ ./prescale amplify --flow agent --faults server-error --seed 8
+FAIL  seed 8  breaks at 1 copy  cause: fault(status_500) GET /v1/stock/mug-blue  (0.3s)
+
+      agent_loop_runaway  (llm, req_1)
+        One request had the model ask for the tool check_stock with the same input 25 times. The limit is 3.
+```
+
+## Next steps
+
+- [Test your own app](/guides/your-app)
+- [See how PreScale gets the same result every time](/how-it-works)
