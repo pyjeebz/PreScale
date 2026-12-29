@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/pyjeebz/prescale/internal/config"
@@ -28,8 +30,14 @@ func TestMain(m *testing.M) {
 }
 
 func runTestApp(mode string) {
+	var received atomic.Int32
 	http.HandleFunc("POST /buy", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		n := received.Add(1)
+		again := mode == "fluke" && n == 3 && os.Remove(os.Getenv("FLUKE")) == nil // breaks once, and never again
+		if again || mode == "fluke" && n == 6 && os.Getenv("ALWAYS_AT_6") != "" {
+			_, _ = http.Post("http://api.localhost/v1/sales?key="+os.Getenv("SHOP_KEY"), "application/json", strings.NewReader(string(body)))
+		}
 		switch {
 		case mode == "login" && r.Header.Get("Authorization") != "Bearer letmein":
 			w.WriteHeader(http.StatusUnauthorized)
@@ -60,6 +68,7 @@ func runTestApp(mode string) {
 			os.Exit(1)
 		}
 	}
+	http.HandleFunc("POST /order", takeOrder(mode))
 	fmt.Fprintln(os.Stderr, http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil))
 	os.Exit(1)
 }
@@ -163,6 +172,29 @@ func TestCrashIsAnEnvironmentError(t *testing.T) {
 	}
 }
 
+func TestBreakingOnceIsNotEnough(t *testing.T) {
+	r, flow := setup(t, "fluke", nil)
+	file := filepath.Join(t.TempDir(), "fluke")
+	t.Setenv("FLUKE", file)
+	for always, want := range map[string]struct {
+		copies int
+		notes  string
+	}{"": {4, "broke once"}, "yes": {6, ""}} {
+		t.Setenv("ALWAYS_AT_6", always)
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// 1, 2 and then 4, where the third request sets off the fluke.
+		res, err := amplify(t, r, flow, 9)
+		if err != nil || res.Run.Status != store.StatusFail || res.Run.Config.BreakingConcurrency != want.copies {
+			t.Errorf("always %q: %+v, %v", always, res.Run.Config, err)
+		}
+		if notes := strings.Join(res.Notes, " "); (want.notes == "") != (notes == "") || !strings.Contains(notes, want.notes) {
+			t.Errorf("always %q: notes %q", always, res.Notes)
+		}
+	}
+}
+
 func TestNothingToTest(t *testing.T) {
 	r, flow := setup(t, "plain", nil)
 	flow.Calls = nil
@@ -224,10 +256,13 @@ func TestOnlyLocalDatabases(t *testing.T) {
 		{"postgres://u:p@db.example.com/app", false},
 		{"mongodb+srv://u:p@cluster0.abc.mongodb.net/x", false},
 		{"redis://8.8.8.8:6379", false},
+		{"postgresql+asyncpg://u:p@db.example.com/app", false},
+		{"jdbc:postgresql://db.example.com/app?user=u:p", false},
+		{"postgres://u:p#1/x@db.example.com/app", false},
 		{"https://api.example.com", true}, // goes through the proxy
 		{"just text", true},
 	} {
-		err := checkDatabases([]string{"DATABASE_URL=" + tt.value})
+		err := checkDatabases([]string{"DATABASE_URL=" + tt.value}, "")
 		if (err == nil) != tt.ok {
 			t.Errorf("%s: error = %v, want ok = %v", tt.value, err, tt.ok)
 		}
