@@ -53,6 +53,7 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
+	out := watch(p, proxy.Ports(), func() {})
 	go func() {
 		select {
 		case <-p.exited:
@@ -61,6 +62,7 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 		}
 	}()
 	got, err := rec.Wait(waiting)
+	nearby, escaped := out.stop()
 	switch {
 	case !p.running():
 		return Recorded{}, r.crashed(p, "the app stopped while recording")
@@ -68,6 +70,8 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 		return Recorded{}, err
 	case err != nil:
 		return Recorded{}, envErr("", "the recording isn't usable: %v", err)
+	case escaped != nil:
+		return Recorded{}, escaped
 	}
 	if s := got.Trigger.Response.Status; s >= 400 {
 		return Recorded{}, usageErr("record a request that works", "the app replied %d, so nothing was saved", s)
@@ -85,13 +89,17 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 	if err != nil {
 		return Recorded{}, envErr("", "can't save the flow: %v", err)
 	}
-	return Recorded{Flow: flow, Path: path, Notes: r.recordNotes(flow)}, nil
+	notes := r.recordNotes(flow)
+	if nearby != "" {
+		notes = append(notes, nearby)
+	}
+	return Recorded{Flow: flow, Path: path, Notes: notes}, nil
 }
 
 func (r *Runner) recordNotes(flow store.Flow) []string {
 	var notes []string
 	if len(flow.Calls) == 0 {
-		notes = append(notes, "No outside calls were seen, so there is nothing to test. Go apps don't send calls to localhost through a proxy; use a name ending in .localhost. Node needs version 22.21 or later.")
+		notes = append(notes, "No outside calls were seen, so there is nothing to test. If the app did make some, its HTTP client ignores the proxy settings: in Python's aiohttp, set trust_env=True; in a Go http.Transport, set Proxy: http.ProxyFromEnvironment. Go apps also never use a proxy for localhost, so use a name ending in .localhost.")
 	}
 	for name, values := range flow.Trigger.Request.Header {
 		if len(values) > 0 && values[0] == redact.Mask && !r.hasReplayHeader(name) {
