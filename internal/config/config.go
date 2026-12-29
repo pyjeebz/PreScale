@@ -244,7 +244,7 @@ schema_version: "1"
 target:
   base_url: "http://127.0.0.1:8080"
   # healthcheck: "/healthz"
-  # reset_cmd: "./scripts/reset-test-db.sh"   # runs before each attempt
+  # reset_cmd: "./scripts/reset-test-db.sh"   # runs before a recording and each attempt
   # replay_headers:                            # for routes that need a login
   #   authorization: "Bearer ${TEST_TOKEN}"    # read from your environment, never saved
 
