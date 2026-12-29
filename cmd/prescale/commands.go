@@ -9,12 +9,10 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/pyjeebz/prescale/internal/config"
 	"github.com/pyjeebz/prescale/internal/mcp"
@@ -45,7 +43,7 @@ func (a *app) record(args []string) (int, error) {
 		if r.Config.Target.StartCmd == "" {
 			return 0, usageErr("prescale record -- ./my-app", "record: no command to run")
 		}
-		command = []string{"sh", "-c", r.Config.Target.StartCmd}
+		command = runner.Shell(r.Config.Target.StartCmd)
 	}
 	if *port == 0 {
 		if *port, err = basePort(r.Config.Target.BaseURL); err != nil {
@@ -147,14 +145,8 @@ func (a *app) mcp(args []string) (int, error) {
 	if err := a.parse(fl, args); err != nil {
 		return 0, err
 	}
-	// When the agent's program dies, its terminal and pipes close. Either would normally
-	// kill us on the spot and leave the app under test running, so take the news calmly.
-	ctx, stop := signal.NotifyContext(a.ctx, syscall.SIGHUP)
-	defer stop()
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
-
 	s := &mcp.Server{Version: version, Open: func() (*runner.Runner, error) { return a.runner(*configPath) }}
-	return exitPass, s.Serve(ctx, a.stdin, a.stdout)
+	return exitPass, s.Serve(a.ctx, a.stdin, a.stdout)
 }
 
 // comment turns the JSON result on stdin into Markdown for a pull request.
