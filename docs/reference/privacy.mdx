@@ -8,13 +8,46 @@ PreScale has no account, no server and no telemetry. Recordings and results are 
 
 ## What is masked
 
-Passwords, tokens, cookies and API keys are masked before anything is saved. SQL is saved without its values.
+PreScale puts `[REDACTED]` in the place of each secret before it saves anything. It looks in addresses, headers, bodies and the command that starts your app. A body can be JSON, a form, a file upload, XML, YAML, streamed events or plain text.
+
+It knows a secret by its name or by its shape.
+
+| Names | Such as |
+| --- | --- |
+| Passwords | `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `pass`, `DB_PASS` |
+| Tokens and secrets | `access_token`, `client_secret`, `credentials`, `cookie`, `jwt`, `otp`, and lists such as `tokens` and `api_keys` |
+| Proof of who is calling | `Authorization`, `X-Auth`, `signature`, `sig`, `hmac` |
+| Keys | `api_key`, `secret_key`, `access_key`, `private_key`, `auth_key`, `encryption_key`, `signing_key`, `master_key`, `subscription_key`, `license_key` |
+| Settings in capitals that end in `_KEY` | `SENDGRID_KEY`, `APP_KEY` |
+| Cards and people | The number and `cvc` of a card, `ssn` |
+
+Only the end of a name counts. Capitals, `-` and `_` make no difference.
+
+| Shapes | Of what |
+| --- | --- |
+| Keys and tokens | Private keys, JWTs, `Bearer` and `Basic` credentials |
+| Keys of services | OpenAI, Anthropic, Stripe, GitHub, GitLab, Slack, AWS, Google, SendGrid, Shopify, Supabase, npm, Hugging Face, Groq |
+| Addresses with a password | `postgres://user:password@host` |
+| Webhook addresses | Slack, Discord, Teams, Telegram, Zapier, IFTTT |
+
+SQL is saved without its values. A replay gives your app the masked text, so a token that it reads from a recorded answer is `[REDACTED]`.
+
+If your app crashes, PreScale shows the last lines that it printed, and they can end up in a pull request. There it masks everything that may be a secret, so some harmless values go too.
 
 During replays, keys for paid services in your app's environment are swapped for stand-ins, in case your app makes a call that gets past PreScale.
 
 ## What isn't
 
-Names, emails and other ordinary data are **not** masked. Record with made-up customers, or add the names of fields and headers to mask:
+Look through a recording in `.prescale/flows` before you commit it. These stay readable:
+
+- **Ordinary data**, such as names, emails, phone numbers and IDs. Record with made-up customers.
+- **A secret with a harmless name.** `key`, `pin` and `session_id` often hold something else, so PreScale leaves them unless it knows the shape of the value. The same goes for a short `code`.
+- **A secret in the path of an address**, unless it has one of the shapes above.
+- **A command's short flags**, as in `-p my-password`.
+- **Images, sound and video.** In other binary data, only the readable text is searched.
+- **A secret that arrives in pieces**, spread over several streamed events.
+
+Add the names of fields and headers that should be masked too:
 
 ```yaml prescale.yaml
 schema_version: "1"
@@ -23,7 +56,11 @@ redact:
   json_fields: [email, phone]
 ```
 
-Look through a recording in `.prescale/flows` before you commit it.
+These names stay readable, because apps and PreScale need them: `max_tokens` and other counts, `idempotency_key`, `sort_key`, `public_key`, publishable keys, and page cursors such as `next_page_token`.
+
+A body that your app compressed with gzip is saved unpacked. Other kinds of compression can't be searched, so PreScale leaves such a body out and says so.
+
+While you record, what your app prints goes to your terminal as it is.
 
 ## What reaches the outside
 
