@@ -62,6 +62,11 @@ func takeOrder(mode string) http.HandlerFunc {
 			charge()
 			_, _ = c.Exec("INSERT INTO orders VALUES ($1)", cart)
 			_, err = c.Exec("COMMIT")
+		case "row first":
+			if _, err := c.Exec("INSERT INTO orders_once VALUES ($1)", cart); err != nil {
+				return // it was dealt with already
+			}
+			charge()
 		case "reads":
 			_, err = c.Exec("SELECT 1 FROM orders")
 		}
