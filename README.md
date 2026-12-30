@@ -56,12 +56,12 @@ In a second terminal, buy a mug. Port 19090 is PreScale, which passes the reques
 curl -d '{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}' http://127.0.0.1:19090/checkout
 ```
 
-**2. Look for trouble.**
+**2. Look for trouble.** The first command sends many customers at once, the second delivers the same request twice, and the third makes answers come too late:
 
 ```bash
-./prescale amplify --at 100x --seed 4819      # many customers at once
-./prescale amplify --faults webhook-dup       # the same request delivered twice
-./prescale amplify --faults timeout           # answers that come too late
+./prescale amplify --at 100x --seed 4819
+./prescale amplify --faults webhook-dup
+./prescale amplify --faults timeout
 ```
 
 **3. Fix it and prove it.** In `examples/buggy-checkout-agent/checkout.go`, change `chargeAttempts` from 12 to 3. Build the shop again, then:
@@ -96,10 +96,10 @@ Both check the download, and neither asks for administrator rights. `prescale` g
 
 ## Use it on your own app
 
-Your app has to be an HTTP server that you can start with one command.
+Your app has to be an HTTP server that you can start with one command. Here it listens on port 3000:
 
 ```bash
-prescale record --port 3000 -- npm start      # the port your app listens on
+prescale record --port 3000 -- npm start
 prescale amplify --at 50x
 ```
 
@@ -170,9 +170,16 @@ A row only counts once it is committed. An insert that was rolled back, or that 
 
 `prescale mcp` gives an agent four tools: list what is recorded, look for a failure, see how it happened, and replay it after a fix. Start the agent in your project's folder.
 
+For Claude Code:
+
 ```bash
-claude mcp add prescale -- prescale mcp       # Claude Code
-codex mcp add prescale -- prescale mcp        # Codex
+claude mcp add prescale -- prescale mcp
+```
+
+For Codex:
+
+```bash
+codex mcp add prescale -- prescale mcp
 ```
 
 Other programs take the same thing as JSON, in a file such as `.mcp.json`:
