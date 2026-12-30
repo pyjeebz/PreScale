@@ -131,11 +131,12 @@ a,
 
 /* The header: the page fades out under it, and links are told apart by an underline. */
 .nav-fade {
-  background: linear-gradient(var(--ps-bg) 45%, transparent);
-  backdrop-filter: blur(10px);
+  background: linear-gradient(var(--ps-bg) 58%, transparent);
+  /* The prefixed one comes first, or the production build keeps only that one. */
   -webkit-backdrop-filter: blur(10px);
-  mask-image: linear-gradient(black 60%, transparent);
+  backdrop-filter: blur(10px);
   -webkit-mask-image: linear-gradient(black 60%, transparent);
+  mask-image: linear-gradient(black 60%, transparent);
 }
 
 .nav-link {
