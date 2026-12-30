@@ -105,8 +105,6 @@ func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) 
 	}
 	finish := func(l level, seed int64) (Result, error) {
 		res.note(b.errorNote(l))
-		res.note(behindNote(l))
-		res.note(r.strayNote(l))
 		for _, n := range append(b.nearby, r.resetNote(o.Flow)) {
 			res.note(n)
 		}
@@ -135,7 +133,12 @@ func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) 
 				return res, err
 			}
 			res.PassedUpTo = passed
-			res.note(patienceNote(l))
+			for _, n := range r.trialNotes(l) {
+				res.note(n)
+			}
+			if l.reason == store.ReasonMachineTooSlow && passed > 0 {
+				l.detail = fmt.Sprintf("It was fine with up to %s, so try --at %dx.", copiesText(passed), passed)
+			}
 			if l.once {
 				res.note(fmt.Sprintf("With %s it broke once, but not when that was run again. Something in the app varies from run to run, so a replay may pass by luck.", copiesText(l.copies)))
 			}
@@ -179,16 +182,21 @@ func (r *Runner) Replay(ctx context.Context, saved store.Run, flow store.Flow) (
 	if l.status == store.StatusPass {
 		res.PassedUpTo = l.copies
 	}
-	res.note(patienceNote(l))
 	res.note(b.errorNote(l))
-	res.note(behindNote(l))
-	res.note(r.strayNote(l))
+	for _, n := range r.trialNotes(l) {
+		res.note(n)
+	}
 	for _, n := range append(b.nearby, r.resetNote(flow)) {
 		res.note(n)
 	}
 	res.Run = r.report(flow, l, saved.Seed, c.Multiplier, c.FaultProfile, time.Since(began))
 	res.Path, err = r.Store.SaveReplay(res.Run)
 	return res, err
+}
+
+// trialNotes says what one trial couldn't test. Every trial has its own.
+func (r *Runner) trialNotes(l level) []string {
+	return []string{patienceNote(l), behindNote(l), modelNote(l), r.strayNote(l)}
 }
 
 // changes says what isn't as it was when a failure was saved. A replay goes by the rules and
