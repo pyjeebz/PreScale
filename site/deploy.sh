@@ -29,7 +29,8 @@ case ${1:-} in
     (cd "$build" && npm ci --no-audit --no-fund --loglevel=error && NEXT_TELEMETRY_DISABLED=1 npm run build) >&2
     cp -r "$build/out/." "$out"
     cp site/{404.html,robots.txt,sitemap.xml,vercel.json} site/google*.html "$out"
-    pages+=(index.html) # it has a number of its own in each build, so --check can't compare it
+    # These differ in each build or need one, so --check can't compare them.
+    pages+=(index.html engine/worker.js engine/wasm_exec.js engine/prescale.wasm)
 
     vercel link --yes --project prescale --scope pyjeebzs-projects --cwd "$out" >/dev/null 2>&1
     vercel deploy --yes --scope pyjeebzs-projects --cwd "$out" "$@"
