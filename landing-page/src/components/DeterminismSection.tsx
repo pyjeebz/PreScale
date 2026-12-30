@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SPECS, TERMINAL_LINES, type TerminalLine } from "@/data/content";
 
@@ -63,14 +64,14 @@ export function DeterminismSection() {
   return (
     <section id="determinism" ref={sectionRef} className="py-20 sm:py-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6">
-        <div className="mx-auto mb-14 max-w-xl text-center">
+        <div className="mb-14 text-center">
           <div
             className="mb-3 text-xs uppercase tracking-[0.12em]"
             style={{ color: "var(--ps-muted-fg)" }}
           >
             DETERMINISM
           </div>
-          <h2 className="font-serif-display mb-4 text-5xl font-normal leading-[1.05] sm:text-[76px]">
+          <h2 className="font-serif-display mb-4 whitespace-nowrap text-[min(9.6vw,76px)] font-normal leading-[1.05]">
             Same seed, same break
           </h2>
           <p className="text-base sm:text-lg" style={{ color: "var(--ps-muted-fg)" }}>
@@ -158,7 +159,14 @@ export function DeterminismSection() {
           ))}
         </div>
 
-        <div className="mt-12 text-center">
+        <div className="mt-12 flex flex-wrap justify-center gap-x-8 gap-y-3">
+          <Link
+            href="/playground"
+            className="text-sm hover:underline"
+            style={{ color: "var(--ps-muted-fg)" }}
+          >
+            Try it in the playground →
+          </Link>
           <a
             href="/docs/how-it-works"
             className="text-sm hover:underline"
