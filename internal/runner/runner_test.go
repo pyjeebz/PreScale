@@ -108,6 +108,12 @@ func runTestApp(mode string) {
 	}
 	http.HandleFunc("POST /order", takeOrder(mode))
 	http.HandleFunc("POST /hooks/{key}/pay", payWithSecrets)
+	http.HandleFunc("POST /till", till(mode))
+	http.HandleFunc("POST /stock", func(http.ResponseWriter, *http.Request) {
+		if resp, err := http.Get("http://stock.localhost/v1/stock?sku=mug"); err == nil {
+			resp.Body.Close()
+		}
+	})
 	fmt.Fprintln(os.Stderr, http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil))
 	os.Exit(1)
 }
