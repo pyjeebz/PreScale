@@ -93,3 +93,19 @@ func TestLoad(t *testing.T) {
 		t.Errorf("error should name the file, got %v", err)
 	}
 }
+
+func TestChangedRules(t *testing.T) {
+	was, now := Default().Invariants, Default().Invariants
+	if got := was.Changes(now); len(got) != 0 {
+		t.Errorf("nothing changed, but got %q", got)
+	}
+	now.MaxPoolWaitMS, now.IgnoreDuplicates = 0, []string{"POST /v1/logs"}
+	want := []string{"ignore_duplicates was [] and is now [POST /v1/logs]", "max_pool_wait_ms was 500 and is now 0"}
+	if got := was.Changes(now); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// A new rule has to be in the list too.
+	if fields := reflect.TypeFor[Invariants]().NumField(); fields != 5 {
+		t.Errorf("there are %d rules, and Changes compares 5", fields)
+	}
+}
