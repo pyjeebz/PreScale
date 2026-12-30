@@ -72,10 +72,12 @@ internal/seam/pg/              the Postgres proxy: orders statements and learns 
 internal/report/               the JSON result, shared by --json and MCP
 internal/mcp/                  the MCP server and its four tools
 internal/prcomment/            turns a JSON result into a pull request comment
+internal/playground/           small model apps and a short search, for the playground
+cmd/playground/                the same for a browser, as WebAssembly
 action.yml, action/            the GitHub Action, its scripts, and tests for them and install.sh
 install.sh, install.ps1        the installers for people; the action uses the first
 .goreleaser.yaml               what a release holds
-landing-page/                  the page at prescale.dev, in Next.js
+landing-page/                  the page at prescale.dev and its playground, in Next.js
 site/                          what else prescale.dev serves, and the script that publishes it all
 .github/workflows/             ci.yml checks every push; release.yml builds a release for a tag
 docs/                          prescale.dev/docs, built by Mintlify; llms.txt is for agents
@@ -131,6 +133,7 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 It is the Vercel project `prescale`, which isn't connected to GitHub. Only `site/deploy.sh` publishes it.
 
 - The page is `landing-page`. What it says has to be true: check a claim against the code before you add it.
+- `/playground` runs the real scheduler and rules in the browser, on models of apps in `internal/playground/shops.go`. The code that visitors see is in `landing-page/src/data/playground.ts`: change both together. Run `landing-page/scripts/engine.sh` once before `npm run dev`, and deploy after a change to the scheduler or the rules.
 - `/install` and `/install.ps1` are copies of the installers here, made when it deploys. After changing one, deploy, or people get the old one. `site/deploy.sh --check` says whether they match.
 - Anything that replaces this has to keep those two addresses, `google6807ca6b7ad051b5.html` (it proves who owns the site to Google) and the routes in `site/vercel.json`.
 - `/docs` comes from Mintlify, which builds the `docs` folder on every push to `main`.
