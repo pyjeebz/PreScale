@@ -5,22 +5,30 @@
 #   site/deploy.sh --prod   the real site, and then checks that it serves this version
 #   site/deploy.sh --check  only the check
 #
-# Run it after changing install.sh, install.ps1, docs/llms.txt or anything in site. The
+# Run it after changing install.sh, install.ps1, docs/llms.txt, landing-page or site. The
 # Vercel project isn't connected to GitHub, so nothing else publishes them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The installers live in one place, so they are copied only now.
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
-cp site/{index.html,404.html,favicon.svg,robots.txt,sitemap.xml,vercel.json} site/google*.html "$out"
+build=$(mktemp -d)
+trap 'rm -rf "$out" "$build"' EXIT
+
+# These live in one place, so they are copied only now.
 cp install.sh "$out/install"
-cp install.ps1 "$out"
-cp docs/llms.txt "$out"
+cp install.ps1 docs/llms.txt "$out"
+pages=(install install.ps1 llms.txt)
 
 case ${1:-} in
   --check) ;;
   --prod | "")
+    # The page is built from a copy, because a build would break a dev server that is running.
+    tar -C landing-page --exclude=./node_modules --exclude=./.next --exclude=./out -cf - . | tar -C "$build" -xf -
+    (cd "$build" && npm ci --no-audit --no-fund --loglevel=error && NEXT_TELEMETRY_DISABLED=1 npm run build) >&2
+    cp -r "$build/out/." "$out"
+    cp site/{404.html,robots.txt,sitemap.xml,vercel.json} site/google*.html "$out"
+    pages+=(index.html) # it has a number of its own in each build, so --check can't compare it
+
     vercel link --yes --project prescale --scope pyjeebzs-projects --cwd "$out" >/dev/null 2>&1
     vercel deploy --yes --scope pyjeebzs-projects --cwd "$out" "$@"
     [[ ${1:-} == --prod ]] || exit 0
@@ -32,7 +40,7 @@ case ${1:-} in
 esac
 
 # It takes a while until all of Vercel serves the new version.
-for page in install install.ps1 llms.txt index.html; do
+for page in "${pages[@]}"; do
   for try in {1..12}; do
     if curl -fsSL "https://prescale.dev/${page#index.html}" | cmp -s - "$out/$page"; then
       continue 2
