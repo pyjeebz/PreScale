@@ -22,7 +22,7 @@ A single Go binary that finds what breaks when an app goes from 1 request to 1,0
 | 1 | Fail. A rule broke | Read `.prescale/<seed>.json` and fix the code |
 | 2 | Usage or settings error | Fix the command or `prescale.yaml` |
 | 3 | The app crashed or can't be reached | Check that the app starts |
-| 4 | Inconclusive. The fault or seam was never reached | **Not fixed.** Check whether the route changed or the app returned early, or record again |
+| 4 | Inconclusive. The fault or seam was never reached, or not by every request | **Not fixed.** Check whether the route changed or the app returned early, or record again |
 
 A fix can keep the app under a limit, so the limit never trips. That is a real pass if the seam was reached. Report it with `reason: "limit_not_reached"`, `seam_reached: true`, `limit_tripped: false` and `peak_in_flight`.
 
@@ -51,6 +51,8 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it. What PreScale repeats of an app's output goes through `Redactor.Output`.
 - **Never mask a live call differently from a recorded one.** `describe` in `internal/seam/http/stubs.go` masks the address and the body as `internal/store` does. Otherwise a replay can't find the recorded answer. Masking a second time must change nothing.
 - **Never report a breaking number under load that broke only once** without saying so. See `sweep` in `internal/runner/runner.go`.
+- **Never let a request that stopped early count towards a pass.** Each one has to make the recorded calls that change something, or have a good reason not to. See `missed` in `internal/runner/reach.go`.
+- **Never let a replay go by other rules or another recording** without a note that says so. See `changes` in `internal/runner/runner.go`.
 - **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
 - **No telemetry.**
 - v0.1 tests HTTP servers only. Put an agent behind a route such as `POST /run`.
@@ -120,7 +122,7 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before changing it. Statements really run; the proxy only decides when. To make one fail, it sends the database something that can't work and swaps the text of the error, so transactions end up in a real state. Never answer in the database's place.
 
 - A write counts once it is committed. `Statement.NoEffect` says so, after the run.
-- Reads, `BEGIN`, `COMMIT` and `ROLLBACK` don't count as reaching the code under test. See `matters` in `internal/runner/database.go`.
+- Reads, `BEGIN`, `COMMIT` and `ROLLBACK` don't count as reaching the code under test, unless the recording has nothing else. See `matters` in `internal/runner/database.go`.
 - Test against a real database too: `PRESCALE_TEST_POSTGRES=postgres://postgres@127.0.0.1:5432/test go test ./internal/seam/pg`. It must let that user in without a password, and the test replaces the tables `a` and `b_once`.
 
 ## The GitHub Action and releases
