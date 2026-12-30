@@ -26,6 +26,7 @@
   ],
   "rewrites": [
     { "source": "/install.sh", "destination": "/install" },
+    { "source": "/playground", "destination": "/playground.html" },
     { "source": "/_mintlify/:path*", "destination": "https://pre-scale.mintlify.site/_mintlify/:path*" },
     { "source": "/api/request", "destination": "https://pre-scale.mintlify.site/_mintlify/api/request" },
     { "source": "/docs", "destination": "https://pre-scale.mintlify.site/docs" },
