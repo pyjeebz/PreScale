@@ -14,7 +14,7 @@ PreScale sits between your app and its Postgres database, and decides which stat
     It finds the address in `DATABASE_URL`, `PGHOST` or any variable with a `postgres://` address, in your terminal or in the app's `.env` file. Your app gets the same address with only the host and port changed.
   </Step>
   <Step title="Say how to empty the tables">
-    PreScale runs `target.reset_cmd` before a recording and before each attempt. Without it, rows from the last run can change the next one.
+    PreScale runs `target.reset_cmd` before a recording and before each attempt. Without it, rows from the last run can change the next one. An app that finds an order there already may skip the charge, and then the run is inconclusive.
 
     <Tabs>
       <Tab title="Linux and macOS">
