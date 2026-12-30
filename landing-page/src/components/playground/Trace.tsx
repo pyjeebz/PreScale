@@ -3,16 +3,21 @@
 import { useMemo, useState } from "react";
 import type { Attempt, TraceEvent } from "@/lib/engine";
 
-/** How one call looks. The order here is the order of the legend. */
+/**
+ * How one call looks. Only what broke the rule is blue. The rest is told apart by how dark
+ * or how filled it is. The order here is the order of the legend.
+ */
 const KINDS = {
-  broken: { label: "broke the rule", color: "var(--ps-fault)" },
-  refused: { label: "turned away (429)", color: "var(--ps-warn)" },
-  failed: { label: "failed on purpose", color: "var(--ps-warn)" },
-  queued: { label: "waiting for a connection", color: "var(--ps-warn)" },
-  blocker: { label: "kept it waiting", color: "var(--ps-blue)" },
-  call: { label: "answered", color: "var(--ps-muted-fg)" },
-  holding: { label: "holding a connection", color: "var(--ps-blue)" },
-} as const;
+  broken: { label: "broke the rule", fill: "var(--ps-blue)" },
+  blocker: { label: "kept it waiting", fill: "var(--ps-bg)", stroke: "var(--ps-blue)" },
+  refused: { label: "turned away (429)", fill: "var(--ps-fg)" },
+  failed: { label: "failed on purpose", fill: "var(--ps-bg)", stroke: "var(--ps-fg)" },
+  queued: { label: "waiting for a connection", fill: "url(#waiting)" },
+  call: { label: "answered", fill: "var(--ps-bar)" },
+  holding: { label: "holding a connection", fill: "color-mix(in srgb, var(--ps-fg) 13%, transparent)" },
+} satisfies Record<string, { label: string; fill: string; stroke?: string }>;
+
+const strokeOf = (kind: Kind) => ("stroke" in KINDS[kind] ? (KINDS[kind] as { stroke: string }).stroke : undefined);
 
 type Kind = keyof typeof KINDS;
 
@@ -111,7 +116,8 @@ export function Trace({ attempt, play }: TraceProps) {
                 className="font-mono-code absolute right-3 max-w-full truncate text-[10px] leading-none sm:text-[11px]"
                 style={{
                   top: top + height * (i + 0.5) - 5,
-                  color: guilty.has(key) ? "var(--ps-fault)" : "var(--ps-subtle-fg)",
+                  color: guilty.has(key) ? "var(--ps-fg)" : "var(--ps-subtle-fg)",
+                  fontWeight: guilty.has(key) ? 600 : 400,
                 }}
               >
                 {single ? key.replace(/^(GET|POST) /, "") : key}
@@ -127,6 +133,11 @@ export function Trace({ attempt, play }: TraceProps) {
             aria-label={`The calls of ${attempt.copies === 1 ? "1 customer" : `${attempt.copies} customers`} over ${end} ms.`}
             onPointerLeave={() => setOver(null)}
           >
+            <defs>
+              <pattern id="waiting" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="1.4" height="4" fill="var(--ps-bar)" />
+              </pattern>
+            </defs>
             {ticks.map((ms) => (
               <line key={ms} x1={percent(ms)} x2={percent(ms)} y1="0" y2="100%" stroke="var(--ps-border)" />
             ))}
@@ -141,7 +152,7 @@ export function Trace({ attempt, play }: TraceProps) {
                       <g key={e.id + i}>
                         <line x1={percent(e.virtual_ts_ms)} x2={percent(to)} y1={y} y2={y} stroke="var(--ps-border-strong)" />
                         {e.status.startsWith("5") && (
-                          <text x={percent(to)} dx="7" y={y + 3.5} className="font-mono-code text-[10px]" fill="var(--ps-fault)">
+                          <text x={percent(to)} dx="7" y={y + 3.5} className="font-mono-code text-[10px]" fill="var(--ps-muted-fg)">
                             {e.status}
                           </text>
                         )}
@@ -159,9 +170,9 @@ export function Trace({ attempt, play }: TraceProps) {
                     y={top + height * (b.row + 0.5) - h / 2}
                     height={h}
                     rx={Math.min(2, h / 2)}
-                    fill={KINDS[b.kind].color}
-                    fillOpacity={b.kind === "holding" ? 0.16 : over === i ? 1 : 0.85}
-                    stroke="var(--ps-bg)"
+                    fill={KINDS[b.kind].fill}
+                    fillOpacity={over === null || over === i ? 1 : 0.55}
+                    stroke={strokeOf(b.kind) ?? "var(--ps-bg)"}
                     strokeWidth={b.kind === "holding" ? 0 : 1}
                     onPointerEnter={() => setOver(i)}
                   />
@@ -190,11 +201,9 @@ export function Trace({ attempt, play }: TraceProps) {
         ) : (
           kinds.map((k) => (
             <span key={k} className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="h-2 w-3 rounded-[2px]"
-                style={{ backgroundColor: KINDS[k].color, opacity: k === "holding" ? 0.35 : 0.85 }}
-              />
+              <svg width="13" height="9" aria-hidden="true">
+                <rect x="0.5" y="0.5" width="12" height="8" rx="2" fill={KINDS[k].fill} stroke={strokeOf(k) ?? "none"} />
+              </svg>
               {KINDS[k].label}
             </span>
           ))
