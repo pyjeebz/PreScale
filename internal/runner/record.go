@@ -3,9 +3,11 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,7 +87,8 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 	case errors.Is(err, context.Canceled):
 		return Recorded{}, err
 	case err != nil:
-		return Recorded{}, envErr("", "the recording isn't usable: %v", err)
+		text, _ := r.Redactor.Text(err.Error()) // it names the address
+		return Recorded{}, envErr("", "the recording isn't usable: %s", text)
 	case escaped != nil:
 		return Recorded{}, escaped
 	}
@@ -95,7 +98,8 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 
 	name := o.Name
 	if name == "" {
-		name = nameFor(got.Trigger.Request.URL)
+		address, _ := r.Redactor.URL(got.Trigger.Request.URL)
+		name = nameFor(strings.ReplaceAll(address, redact.Mask, ""))
 	}
 	path, flow, err := r.Store.SaveFlow(store.Flow{
 		PrescaleVersion: r.Version, Name: name, RecordedAt: time.Now().UTC().Truncate(time.Second),
@@ -118,6 +122,14 @@ func (r *Runner) recordNotes(flow store.Flow) []string {
 	var notes []string
 	if len(flow.Calls) == 0 {
 		notes = append(notes, "No outside calls were seen, so there is nothing to test. If the app did make some, its HTTP client ignores the proxy settings: in Python's aiohttp, set trust_env=True; in a Go http.Transport, set Proxy: http.ProxyFromEnvironment. Go apps also never use a proxy for localhost, so use a name ending in .localhost.")
+	}
+	for _, c := range slices.Concat(flow.Startup, flow.Calls) {
+		if enc := store.Compression(c.Request.Header); enc != "" {
+			notes = append(notes, fmt.Sprintf("The body of %s was compressed with %s. PreScale can't search that for secrets, so it was left out.", c.Name(), enc))
+		}
+	}
+	if strings.Contains(flow.Trigger.Request.URL, redact.Mask) {
+		notes = append(notes, "The request's address had a secret in it, which was masked. If the app checks it, switch that check off in test mode.")
 	}
 	for name, values := range flow.Trigger.Request.Header {
 		if len(values) > 0 && values[0] == redact.Mask && !r.hasReplayHeader(name) {
