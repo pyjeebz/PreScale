@@ -16,7 +16,7 @@ A POST, a PATCH or an INSERT happened more often than in the recording.
 
 **Usual fix:** send one stable `Idempotency-Key` for every try, made from something that identifies the order and not from the time or a random number. In a database, use a unique key with `ON CONFLICT DO NOTHING`.
 
-`X-Idempotency-Key`, `PayPal-Request-Id` and an `idempotency_key` in a JSON body count as well. A GraphQL query that only reads may repeat.
+`X-Idempotency-Key`, `PayPal-Request-Id` and an `idempotency_key` in a JSON body count as well. A GraphQL query that only reads may repeat, and so may a request for an OAuth token.
 
 If a call may repeat, such as one that writes a log line, add it to `ignore_duplicates`. A request may then leave it out too.
 
@@ -39,3 +39,5 @@ In a replay, the wait has to be at least 10% under the limit to count as fixed. 
 The model was led to ask for the same tool with the same input more than `max_agent_repeated_tool_calls` times (3 by default).
 
 **Usual fix:** when a tool fails, send the error back to the model as the tool's result, and end the loop after 2 or 3 failures in a row.
+
+PreScale's model gives its recorded answers, whatever your app tells it. So if your app hides a failure from the model, but asks it to go on, no rule breaks. A note then says which call failed.
