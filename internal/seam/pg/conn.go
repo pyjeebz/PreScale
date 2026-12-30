@@ -300,7 +300,7 @@ func (c *conn) pass(ctx context.Context, st *Statement, p parsed, params []strin
 	if run.Owner != nil {
 		owner = run.Owner(slices.Concat(p.values, params)...)
 	}
-	st.Own = owner > 0
+	st.Own = owner > 0 && (run.Sure == nil || run.Sure(owner, slices.Concat(p.values, params)...))
 	if owner > 0 && run.Restore != nil {
 		p.values, params = slices.Clone(p.values), slices.Clone(params)
 		for _, list := range [][]string{p.values, params} {
