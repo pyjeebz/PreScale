@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pyjeebz/prescale/internal/config"
 	"github.com/pyjeebz/prescale/internal/redact"
 )
 
@@ -44,7 +45,10 @@ func sampleFlow() Flow {
 func sampleRun() Run {
 	return Run{
 		PrescaleVersion: "test", FlowName: "checkout", Seed: 4819, Status: StatusFail,
-		Config:  RunConfig{Multiplier: 100, BreakingConcurrency: 11, FaultProfile: "load-threshold"},
+		Config: RunConfig{
+			Multiplier: 100, BreakingConcurrency: 11, FaultProfile: "load-threshold",
+			Rules: config.Default().Invariants, FlowRecordedAt: time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC),
+		},
 		Outcome: Outcome{MinFailingConcurrency: 11, Trigger: "load", SeamReached: true, LimitTripped: true, PeakInFlight: 11},
 		Violations: []Violation{{
 			ID: "viol_01", Type: "retry_amplification", Severity: "error", Seam: "http", Operation: "POST /v1/charges",
@@ -143,8 +147,8 @@ func TestRunRoundTripAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireKeys(t, "run", doc, "schema_version", "prescale_version", "flow_name", "seed", "status", "config", "outcome", "duration_ms", "summary", "violations", "events")
-	requireKeys(t, "config", doc["config"], "multiplier", "breaking_concurrency", "fault_profile", "limits", "faults", "identical_copies")
-	requireKeys(t, "outcome", doc["outcome"], "min_failing_concurrency", "trigger", "reason", "seam_reached", "limit_tripped", "peak_in_flight")
+	requireKeys(t, "config", doc["config"], "multiplier", "breaking_concurrency", "fault_profile", "limits", "faults", "identical_copies", "rules", "flow_recorded_at")
+	requireKeys(t, "outcome", doc["outcome"], "min_failing_concurrency", "trigger", "reason", "detail", "seam_reached", "limit_tripped", "peak_in_flight")
 	requireKeys(t, "summary", doc["summary"], "total_logical_requests", "total_seam_calls", "max_retry_factor", "duplicate_side_effects", "pool_starvation_events")
 	requireKeys(t, "violation", doc["violations"].([]any)[0], "id", "type", "severity", "seam", "operation", "logical_request_id", "event_ids", "message", "recovery_hint")
 	requireKeys(t, "event", doc["events"].([]any)[0], "id", "seq", "virtual_ts_ms", "logical_request_id", "seam", "direction", "operation", "injected_fault", "duration_ms", "status", "payload_hash")
@@ -152,6 +156,30 @@ func TestRunRoundTripAndSchema(t *testing.T) {
 	got, err := s.LoadRun(4819)
 	if err != nil || got.Outcome != sampleRun().Outcome || len(got.Violations) != 1 {
 		t.Errorf("LoadRun = %+v, %v", got, err)
+	}
+}
+
+func TestDetailIsMasked(t *testing.T) {
+	r := Run{FlowName: "checkout", Seed: 1, Status: StatusInconclusive, Outcome: Outcome{Reason: ReasonSeamUnmatched, Detail: "The request made POST /pay?token=SECRET1, which isn't in the recording."}}
+	s := Open(t.TempDir(), nil)
+	if _, err := s.SaveReplay(r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.LoadReplay(1); err != nil || strings.Contains(got.Outcome.Detail, "SECRET") || !strings.Contains(got.Outcome.Detail, "POST /pay") {
+		t.Errorf("detail %q, %v", got.Outcome.Detail, err)
+	}
+}
+
+// Seeds are committed, so files from earlier versions have to keep working.
+func TestRunFileWithoutTheNewFields(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"schema_version":"1","flow_name":"checkout","seed":7,"status":"fail","config":{"multiplier":100,"breaking_concurrency":11},"outcome":{"min_failing_concurrency":11,"trigger":"load"}}`
+	if err := os.WriteFile(filepath.Join(dir, "7.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(dir, nil).LoadRun(7)
+	if err != nil || r.Config.BreakingConcurrency != 11 || r.Config.Rules.MaxRetryAmplification != 0 || !r.Config.FlowRecordedAt.IsZero() {
+		t.Errorf("run %+v, %v", r, err)
 	}
 }
 
