@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,9 +38,33 @@ func TestMain(m *testing.M) {
 func runTestApp(mode string) {
 	if mode == "starter" {
 		server := exec.Command(os.Args[0])
-		server.Env = append(os.Environ(), testApp+"=plain")
+		server.Env = append(os.Environ(), testApp+"="+cmp.Or(os.Getenv("STARTS"), "plain"))
+		if os.Getenv("NEXT") == "leave" {
+			fmt.Println(server.Start())
+			os.Exit(1)
+		}
 		fmt.Println(server.Run())
 		return
+	}
+	if mode == "late" {
+		time.Sleep(400 * time.Millisecond)
+	}
+	// A transport made by hand ignores the proxy settings.
+	past := &http.Client{Transport: &http.Transport{DisableKeepAlives: os.Getenv("NEXT") == "close"}}
+	sneak := func() {
+		if resp, err := past.Post("http://"+os.Getenv("SNEAK_TO"), "", nil); err == nil {
+			resp.Body.Close()
+		}
+	}
+	if mode == "early" {
+		_, _ = http.Post("http://api.localhost/v1/login", "", nil) // not past the proxy, so it is fine
+		sneak()
+		switch os.Getenv("NEXT") {
+		case "exit":
+			os.Exit(1)
+		case "hang":
+			time.Sleep(time.Hour)
+		}
 	}
 	var received atomic.Int32
 	http.HandleFunc("POST /buy", func(w http.ResponseWriter, r *http.Request) {
@@ -57,11 +84,12 @@ func runTestApp(mode string) {
 		case mode == "crash":
 			fmt.Println("panic: nil cart for token=hunter2")
 			os.Exit(3)
-		case mode == "sneaky":
-			// A transport made by hand ignores the proxy settings.
-			c := http.Client{Transport: &http.Transport{}}
-			if resp, err := c.Post("http://"+os.Getenv("SNEAK_TO"), "", nil); err == nil {
-				resp.Body.Close()
+		case mode == "sneaky" || mode == "early" && os.Getenv("NEXT") == "reuse":
+			sneak()
+		case mode == "polite": // it finishes its work before it stops
+			signal.Ignore(syscall.SIGTERM)
+			for range 3 {
+				sneak()
 			}
 		}
 		resp, err := http.Post("http://api.localhost/v1/sales?key="+os.Getenv("SHOP_KEY"), "application/json", strings.NewReader(string(body)))
@@ -148,6 +176,21 @@ func TestStopsWhatTheAppStarted(t *testing.T) {
 	// It is given a moment to end, as before every new start.
 	if err := waitFree(t.Context(), testport.Addr(flow.Target.Port)); err != nil {
 		t.Error(err)
+	}
+}
+
+// A start command that quits must not leave a server behind, or it would take the port.
+func TestStopsWhatIsLeftBehind(t *testing.T) {
+	r, flow := setup(t, "starter", nil)
+	t.Setenv("STARTS", "late")
+	t.Setenv("NEXT", "leave")
+	if _, err := amplify(t, r, flow, 1); err == nil || !strings.Contains(err.Error(), "stopped before it was ready") {
+		t.Fatalf("error = %v", err)
+	}
+	time.Sleep(800 * time.Millisecond)
+	if conn, err := net.Dial("tcp", testport.Addr(flow.Target.Port)); err == nil {
+		conn.Close()
+		t.Error("what it started is still running")
 	}
 }
 
