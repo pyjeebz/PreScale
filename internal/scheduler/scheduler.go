@@ -60,6 +60,9 @@ const (
 	slowMS = 100
 	// marginMS is how long word of the app's timeout may take to get here.
 	marginMS = 10
+	// behindMS is how long to wait for an app that replied, and carries on by itself with a call
+	// that went wrong. Nothing says when it is done with that, and it may sleep before a retry.
+	behindMS = 2000
 	// togetherMS is how long the app has to be silent after it acted by itself. Requests that
 	// give up at the same moment don't all say so at once, least of all on a busy machine.
 	togetherMS = 5
@@ -374,6 +377,11 @@ func (s *Scheduler) next(ctx context.Context) error {
 			}
 		} else if s.live == 0 {
 			until = linger // the app may carry on working after its last reply
+			for _, th := range s.threads {
+				if t := th.sinceR.Add(behindMS * time.Millisecond); th.running && t.After(until) {
+					until = t
+				}
+			}
 		}
 		got, err := s.receive(ctx, until)
 		if err != nil {
@@ -420,6 +428,9 @@ func (s *Scheduler) readyAt(ev *event) time.Time {
 		}
 		if ev.th == th && ev.kind == kindFinish {
 			ms = wait // its own slow answer comes exactly on time
+		}
+		if th.done && th.open == 0 {
+			ms = min(ms, behindMS)
 		}
 		if t := th.sinceR.Add(time.Duration(ms) * time.Millisecond); t.After(ready) {
 			ready = t
@@ -599,7 +610,7 @@ func (s *Scheduler) handle(m message) {
 		c.th.open--
 		c.th.failed = c.Payload
 		at := s.when(c.th)
-		if !c.th.running && !c.th.done {
+		if !c.th.running {
 			c.th.running, c.th.sinceV, c.th.sinceR = true, at, time.Now()
 		}
 		if !c.admitted {
@@ -703,7 +714,7 @@ func (s *Scheduler) owner(c *call) *thread {
 	retries := func(th *thread) bool { return th.failed != "" && th.failed == c.Payload }
 	var best *thread
 	for _, th := range s.threads {
-		if !th.running || th.done || th == cur || th.open > 0 && !s.opts.Parallel {
+		if !th.running || th.done && th.failed == "" || th == cur || th.open > 0 && !s.opts.Parallel {
 			continue
 		}
 		if best == nil || (retries(th) && !retries(best)) ||
@@ -974,6 +985,7 @@ func (s *Scheduler) finish(c *call) bool {
 	s.resume(c.th)
 	if c.answer.Action != Respond {
 		c.th.failed = c.Payload
+		c.th.running = true // also after its reply, because it may try again in the background
 	}
 	c.th.refused = c.answer.Action == Reject429
 	c.reply <- c.answer
