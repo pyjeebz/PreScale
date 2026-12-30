@@ -35,9 +35,13 @@ jobs:
       - run: go vet ./...
         env:
           GOOS: windows
+      - run: go vet ./cmd/playground
+        env:
+          GOOS: js
+          GOARCH: wasm
       - run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-      - run: shellcheck install.sh action/*.sh
+      - run: shellcheck install.sh action/*.sh site/*.sh landing-page/scripts/*.sh
 
   # Many of these start real apps and depend on timing. GitHub's machines are small, so they
   # go one at a time. The gate, which replays each planted bug 100 times, has its own machine.
