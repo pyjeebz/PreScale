@@ -65,3 +65,61 @@ func TestLoadFlowMasksAddresses(t *testing.T) {
 		t.Errorf("the request changed to %+v", got.Trigger)
 	}
 }
+
+// A token from one answer is in the address of the next call, and may have been anywhere.
+func TestMaskedValuesAreMaskedEverywhere(t *testing.T) {
+	const token, invite = "c3f9a81be2d4", "9f8e7d6c5b4a39281706aabb"
+	in := sampleFlow()
+	in.Name = "invites-" + invite + "-accept"
+	in.Target.Command = []string{"./app", "--checkout", token}
+	in.Trigger.Request.URL = "http://127.0.0.1:8080/invites/" + invite + "/accept"
+	in.Trigger.Request.Body = Body(`{"token":"` + invite + `","password":"checkout","pass":"true","otp":"1800","page":"checkout"}`)
+	in.Trigger.Response.Body = Body(`{"next":"/c/` + token + `"}`)
+	in.Startup[0].Request.URL = "https://api.test/invites?last=" + invite
+	call := in.Calls[0]
+	call.Request.URL, call.Request.Header = "https://api.test/checkouts/"+token+"/complete?for="+invite, http.Header{"Idempotency-Key": {"pay-" + token}}
+	call.Request.Body = Body(`{"ref":"` + token + `","amount":1800,"paid":true}`)
+	answer := in.Calls[0] // the name comes last
+	answer.Response = Response{Status: 200, Header: http.Header{"Location": {"/checkouts/" + token}}, Body: Body(`{"value":"` + token + `","name":"checkout_token"}`)}
+	query := Call{Seq: 3, Seam: "pg", Statement: &Statement{Operation: "SELECT checkouts", SQL: "SELECT 1 -- " + token}}
+	in.Calls = []Call{call, answer, query}
+
+	s := Open(t.TempDir(), nil)
+	path, saved, err := s.SaveFlow(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := path + string(raw); strings.Contains(text, token) || strings.Contains(text, invite) {
+		t.Errorf("a token reached disk in %s:\n%s", path, raw)
+	}
+	for _, tt := range [][2]string{
+		{saved.Name, "invites-accept"},
+		{saved.Trigger.Request.URL, "http://127.0.0.1:8080/invites/[REDACTED]/accept"},
+		// Short values and ordinary words stay where they mean something else.
+		{string(saved.Trigger.Request.Body), `{"token":"[REDACTED]","password":"[REDACTED]","pass":"[REDACTED]","otp":"[REDACTED]","page":"checkout"}`},
+		{saved.Calls[0].Request.URL, "https://api.test/checkouts/[REDACTED]/complete?for=[REDACTED]"},
+		{string(saved.Calls[0].Request.Body), `{"ref":"[REDACTED]","amount":1800,"paid":true}`},
+		{saved.Calls[0].Request.Header.Get("Idempotency-Key"), "pay-[REDACTED]"},
+		{saved.Calls[2].Name(), "SELECT checkouts"},
+	} {
+		if tt[0] != tt[1] {
+			t.Errorf("saved %s\nwant  %s", tt[0], tt[1])
+		}
+	}
+	got, err := s.LoadFlow(saved.Name)
+	if err != nil || !reflect.DeepEqual(got, saved) {
+		t.Errorf("loaded %+v (%v)\nwant   %+v", got, err, saved)
+	}
+	if _, again, err := s.SaveFlow(saved); err != nil || !reflect.DeepEqual(again, saved) {
+		t.Errorf("saving it again gave %+v (%v)\nwant %+v", again, err, saved)
+	}
+
+	in.Name = invite
+	if _, saved, err = s.SaveFlow(in); err != nil || saved.Name != "flow" {
+		t.Errorf("a flow with nothing but a token as its name is called %q (%v)", saved.Name, err)
+	}
+}
