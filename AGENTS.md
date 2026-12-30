@@ -133,6 +133,7 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 It is the Vercel project `prescale`, which isn't connected to GitHub. Only `site/deploy.sh` publishes it.
 
 - The page is `landing-page`. What it says has to be true: check a claim against the code before you add it.
+- Colours, for the page and the docs: greys and one blue, as on s2.dev. They are in `landing-page/src/app/globals.css`, `docs/docs.json` and `docs/style.css`. In the playground and the drawings, blue is only for what broke. The logo keeps its own colour.
 - `/playground` runs the real scheduler and rules in the browser, on models of apps in `internal/playground/shops.go`. The code that visitors see is in `landing-page/src/data/playground.ts`: change both together. Run `landing-page/scripts/engine.sh` once before `npm run dev`, and deploy after a change to the scheduler or the rules.
 - `/install` and `/install.ps1` are copies of the installers here, made when it deploys. After changing one, deploy, or people get the old one. `site/deploy.sh --check` says whether they match.
 - Anything that replaces this has to keep those two addresses, `google6807ca6b7ad051b5.html` (it proves who owns the site to Google) and the routes in `site/vercel.json`.
