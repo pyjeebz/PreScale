@@ -105,6 +105,8 @@ func (r *Runner) Amplify(ctx context.Context, o AmplifyOptions) (Result, error) 
 	}
 	finish := func(l level, seed int64) (Result, error) {
 		res.note(b.errorNote(l))
+		res.note(behindNote(l))
+		res.note(r.strayNote(l))
 		for _, n := range append(b.nearby, r.resetNote(o.Flow)) {
 			res.note(n)
 		}
@@ -179,6 +181,8 @@ func (r *Runner) Replay(ctx context.Context, saved store.Run, flow store.Flow) (
 	}
 	res.note(patienceNote(l))
 	res.note(b.errorNote(l))
+	res.note(behindNote(l))
+	res.note(r.strayNote(l))
 	for _, n := range append(b.nearby, r.resetNote(flow)) {
 		res.note(n)
 	}
