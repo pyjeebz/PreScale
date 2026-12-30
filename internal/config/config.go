@@ -104,14 +104,36 @@ var FaultTypes = []string{
 	"timeout", "status_429", "status_500", "latency", "disconnect", "duplicate_webhook", "db_pause",
 }
 
-// Invariants are the rules a run must keep.
+// Invariants are the rules a run must keep. The JSON names are for run files.
 type Invariants struct {
-	MaxRetryAmplification     int  `yaml:"max_retry_amplification"`
-	AllowDuplicateSideEffects bool `yaml:"allow_duplicate_side_effects"`
-	// IgnoreDuplicates lists calls that may repeat, such as "POST /v1/logs".
-	IgnoreDuplicates          []string `yaml:"ignore_duplicates"`
-	MaxPoolWaitMS             int      `yaml:"max_pool_wait_ms"`
-	MaxAgentRepeatedToolCalls int      `yaml:"max_agent_repeated_tool_calls"`
+	MaxRetryAmplification     int  `yaml:"max_retry_amplification" json:"max_retry_amplification"`
+	AllowDuplicateSideEffects bool `yaml:"allow_duplicate_side_effects" json:"allow_duplicate_side_effects"`
+	// IgnoreDuplicates lists calls that may repeat, such as "POST /v1/logs". A request may
+	// also leave them out.
+	IgnoreDuplicates          []string `yaml:"ignore_duplicates" json:"ignore_duplicates,omitempty"`
+	MaxPoolWaitMS             int      `yaml:"max_pool_wait_ms" json:"max_pool_wait_ms"`
+	MaxAgentRepeatedToolCalls int      `yaml:"max_agent_repeated_tool_calls" json:"max_agent_repeated_tool_calls"`
+}
+
+// Changes lists the rules that are different in now, such as "max_retry_amplification was
+// 3 and is now 50".
+func (i Invariants) Changes(now Invariants) []string {
+	var out []string
+	for _, r := range []struct {
+		name    string
+		was, is any
+	}{
+		{"max_retry_amplification", i.MaxRetryAmplification, now.MaxRetryAmplification},
+		{"allow_duplicate_side_effects", i.AllowDuplicateSideEffects, now.AllowDuplicateSideEffects},
+		{"ignore_duplicates", i.IgnoreDuplicates, now.IgnoreDuplicates},
+		{"max_pool_wait_ms", i.MaxPoolWaitMS, now.MaxPoolWaitMS},
+		{"max_agent_repeated_tool_calls", i.MaxAgentRepeatedToolCalls, now.MaxAgentRepeatedToolCalls},
+	} {
+		if was, is := fmt.Sprint(r.was), fmt.Sprint(r.is); was != is {
+			out = append(out, fmt.Sprintf("%s was %s and is now %s", r.name, was, is))
+		}
+	}
+	return out
 }
 
 // Redact adds names to mask. The built-in names are always masked too.
