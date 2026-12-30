@@ -42,6 +42,8 @@ type Run struct {
 	Gate Gate
 	// Owner names the request whose IDs appear in any of the texts, or 0. It may be nil.
 	Owner func(texts ...string) int
+	// Sure reports whether the texts prove that it is that request. It may be nil.
+	Sure func(owner int, texts ...string) bool
 	// Restore changes a request's own IDs back to the recorded ones. It may be nil.
 	Restore func(text string, request int) string
 	// Recorded returns how long a statement took when it was recorded, and how often the
