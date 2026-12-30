@@ -135,6 +135,7 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// What the app does by itself has nothing to do with a request. It can go on after the
 	// start, as when it reads its settings again every few seconds.
 	itself := func() bool {
+		l := p.startup.recorded(l)
 		call := p.startup.match("", l)
 		if call == nil {
 			return false
@@ -153,6 +154,7 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	l = st.recorded(l)
 	seam := "http"
 	provider, isLLM := llm.Detect(l.host, l.path, p.llmHosts)
 	if isLLM {
