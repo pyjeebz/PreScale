@@ -6,6 +6,7 @@
   "colors": { "primary": "#252525", "light": "#E8E8E8", "dark": "#252525" },
   "background": { "color": { "light": "#FFFFFF", "dark": "#252525" } },
   "styling": { "codeblocks": { "theme": { "light": "css-variables", "dark": "css-variables" } } },
+  "fonts": { "heading": { "family": "Newsreader", "weight": 400 }, "body": { "family": "Geist" } },
   "favicon": "/favicon.svg",
   "banner": {
     "content": "The first release isn't out yet. Until then, [build PreScale from source](/quickstart).",
