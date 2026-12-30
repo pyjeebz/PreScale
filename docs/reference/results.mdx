@@ -23,8 +23,9 @@ A PreScale run passes, fails or is inconclusive. Scripts and coding agents can r
 | `seam_unmatched` | The app made a call that isn't in the recording, or some requests stopped before a call that is | If the change was on purpose, record again. If the app remembers earlier runs, set `target.reset_cmd`. If the new call can't do harm, such as an error report, add it to `ignore_duplicates` |
 | `early_error` | The app turned the request away before calling anything that matters | For a login, set `target.replay_headers`. If IDs are looked up, set `amplify.vary`. If the app remembers earlier runs, set `target.reset_cmd` |
 | `reply_changed` | With one request and nothing going wrong, the app replied with another kind of status, such as 500 instead of 200 | Check that the app works. If it remembers earlier runs, set `target.reset_cmd`. If the change was on purpose, record again |
+| `mixed_up` | The app did several things at once for each request, and PreScale gave some requests the answers of others | Pass the incoming `traceparent` header on to outside calls. [Tracing libraries](/reference/support#whose-call-is-it) do that by themselves |
 | `fault_not_triggered` | The call that should have failed was never made | Check whether the route changed, or record again |
-| `machine_too_slow` | The app gave up on calls that PreScale wasn't holding back | Close other programs and try again. App timeouts under about 200 ms are too short to test |
+| `machine_too_slow` | The app gave up on calls that PreScale wasn't holding back | Close other programs and try again. App timeouts under about 200 ms are too short to test, and with 50 copies or more, so are timeouts of a second |
 
 The result names the call that was never made, and says how many requests left it out.
 
