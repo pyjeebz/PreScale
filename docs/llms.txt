@@ -22,15 +22,17 @@ Fault profiles: load-threshold (the default, no faults), webhook-dup, timeout, d
 - 3 environment: the app crashed or can't be reached.
 - 4 inconclusive: nothing was proved. This is NOT a pass. Never report it as fixed.
 
+A pass also means that every request made the calls that change something in the recording. A request may stop earlier if one of its own calls got a bad answer, or if it says 429 or 503 first.
+
 ### The repair loop
 
 1. `prescale amplify --at 100x --json`. Also try `--faults webhook-dup` and `--faults timeout`.
 2. On exit code 1, read `violations[].message` and `violations[].recovery_hint`. `config.breaking_concurrency` is the smallest number of copies that fails. `outcome.trigger` is the cause: load, fault(<type>) or none.
 3. Fix the app's code. Rebuild it if it is compiled.
 4. `prescale replay --seed N --json` with the seed from step 1.
-5. Only exit code 0 means fixed. On 1, go back to step 2. On 4, read `advice`: the change probably kept the app from reaching the code under test.
+5. Only exit code 0 means fixed. On 1, go back to step 2. On 4, read `advice`: it names the call that some requests never made, or that isn't in the recording. If only some left it out, the app may remember earlier runs: set `target.reset_cmd`. If the fix changes the app's calls on purpose, record the flow again.
 
-Don't raise the limits or relax the rules in prescale.yaml to get a pass, and don't delete the seed.
+Don't raise the limits, relax the rules or add to `ignore_duplicates` in prescale.yaml to get a pass, and don't delete the seed. A replay's `notes` say if the rules or the recording have changed.
 
 ### GitHub Actions
 
@@ -42,7 +44,7 @@ Replays really run SQL, so the app needs a local Postgres test database. PreScal
 
 ### JSON fields that matter
 
-status, exit_code, seed, config.breaking_concurrency, outcome.trigger, outcome.reason, passed_up_to, violations, minimal_trace_ref (the file with every event), replay_command, advice, notes. An error has status "error", error and hint.
+status, exit_code, seed, config.breaking_concurrency, outcome.trigger, outcome.reason, outcome.detail, passed_up_to, violations, minimal_trace_ref (the file with every event), replay_command, advice, notes. An error has status "error", error and hint.
 
 ### Rules a run can break
 
