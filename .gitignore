@@ -5,3 +5,10 @@
 
 # Local scratch data. Recorded flows and saved seeds can be committed.
 .prescale/runs/
+
+# Landing page build artifacts & dependencies
+/landing-page/node_modules/
+/landing-page/.next/
+/landing-page/out/
+/landing-page/*.tsbuildinfo
+/landing-page/next-env.d.ts
