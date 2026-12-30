@@ -75,7 +75,8 @@ internal/prcomment/            turns a JSON result into a pull request comment
 action.yml, action/            the GitHub Action, its scripts, and tests for them and install.sh
 install.sh, install.ps1        the installers for people; the action uses the first
 .goreleaser.yaml               what a release holds
-site/                          prescale.dev: a small page and the installers
+landing-page/                  the page at prescale.dev, in Next.js
+site/                          what else prescale.dev serves, and the script that publishes it all
 .github/workflows/             ci.yml checks every push; release.yml builds a release for a tag
 docs/                          prescale.dev/docs, built by Mintlify; llms.txt is for agents
 examples/buggy-checkout-agent/ the example app with three planted bugs
@@ -123,14 +124,15 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 - `install.sh` and `install.ps1` depend on the archive names in `.goreleaser.yaml`. `action/check-dist.sh` checks that they fit.
 - To release: push a tag such as `v0.1.0`. `release.yml` runs all of CI and makes a draft. Read it, then press Publish on GitHub. Only the owner does this.
 - Homebrew is off until the repository has a `TAP_GITHUB_TOKEN` secret that can write to `pyjeebz/homebrew-tap`. Try the cask on a Mac first: macOS may block it, because the program isn't signed by Apple.
-- After the first release, take "there is no release yet" out of the README, `site/index.html`, the banner in `docs/docs.json`, `docs/install.mdx` and `docs/guides/pull-requests.mdx`.
+- After the first release, take "there is no release yet" out of the README, set `RELEASED` to `true` in `landing-page/src/data/content.ts`, and take it out of the banner in `docs/docs.json`, `docs/install.mdx` and `docs/guides/pull-requests.mdx`.
 
 ## prescale.dev
 
 It is the Vercel project `prescale`, which isn't connected to GitHub. Only `site/deploy.sh` publishes it.
 
+- The page is `landing-page`. What it says has to be true: check a claim against the code before you add it.
 - `/install` and `/install.ps1` are copies of the installers here, made when it deploys. After changing one, deploy, or people get the old one. `site/deploy.sh --check` says whether they match.
-- Any page that replaces `site/index.html` has to keep those two addresses, `google6807ca6b7ad051b5.html` (it proves who owns the site to Google) and the routes in `site/vercel.json`.
+- Anything that replaces this has to keep those two addresses, `google6807ca6b7ad051b5.html` (it proves who owns the site to Google) and the routes in `site/vercel.json`.
 - `/docs` comes from Mintlify, which builds the `docs` folder on every push to `main`.
 - `/dashboard` still belongs to the earlier PreScale. Another project serves it.
 
