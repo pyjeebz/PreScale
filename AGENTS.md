@@ -133,7 +133,7 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 - `install.sh` and `install.ps1` depend on the archive names in `.goreleaser.yaml`. `action/check-dist.sh` checks that they fit.
 - To release: push a tag such as `v0.1.0`. `release.yml` runs all of CI and makes a draft. Read it, then press Publish on GitHub. Only the owner does this.
 - Homebrew is off until the repository has a `TAP_GITHUB_TOKEN` secret that can write to `pyjeebz/homebrew-tap`. Try the cask on a Mac first: macOS may block it, because the program isn't signed by Apple.
-- Before tagging, check that the README is right for that release, because the archives contain it. After publishing, raise the version in `cmd/prescale/main.go` to the next one with `-dev`, and run `site/deploy.sh --prod`.
+- Before tagging, check that the README is right for that release, because the archives contain it. After publishing, run `site/deploy.sh --prod`.
 
 ## prescale.dev
 
