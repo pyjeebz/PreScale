@@ -11,9 +11,9 @@ import (
 // lookout notices connections that the app under test opens past the proxy. Those calls
 // aren't recorded, and a replay would make them for real.
 //
-// It looks many times a second, so it can miss a connection that is gone within a few
-// milliseconds. One to a service on the internet takes longer than that. It works on
-// Linux and Windows.
+// It looks many times a second, so it can miss a connection that is gone within about 30
+// milliseconds. One to a service on the internet usually takes longer than that. It works
+// on Linux and Windows.
 type lookout struct {
 	leaving func() // called at the first connection that leaves this network
 
@@ -30,33 +30,41 @@ var databasePorts = []uint16{1433, 3306, 4222, 5432, 5672, 6379, 6380, 6543, 904
 // postgresPorts are the usual ports of Postgres, a pooler, and Supabase's local setup.
 var postgresPorts = []uint16{5432, 6543, 54322}
 
+// dnsPort is where names are looked up. That takes a connection if the answer is long.
+const dnsPort = 53
+
 // isOutside is a variable so that tests don't have to call the internet.
 var isOutside = func(a netip.Addr) bool { return public(a.String()) }
 
-// watch starts looking. ours are PreScale's own ports. Connections that are already open
-// belong to the app's start, and only matter if they go to a database far away.
+// watch starts looking. ours are PreScale's own ports. There is one watch while the app
+// starts, for which only the outside matters, and another from when it is ready.
 func watch(p *process, ours []int, leaving func()) *lookout {
 	l := &lookout{leaving: leaving}
 	toUs := func(to netip.AddrPort) bool { return slices.Contains(ours, int(to.Port())) && to.Addr().IsLoopback() }
-	l.end = watchConnections(p.group, toUs, func(to netip.AddrPort, old bool) {
-		database := slices.Contains(databasePorts, to.Port())
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		switch text := to.String(); {
-		case isOutside(to.Addr()):
-			if (!old || database) && !slices.Contains(l.outside, text) {
-				l.outside = append(l.outside, text)
-				l.leaving()
-			}
-		case slices.Contains(postgresPorts, to.Port()):
-			if !slices.Contains(l.direct, text) {
-				l.direct = append(l.direct, text)
-			}
-		case !old && !database && !slices.Contains(l.nearby, text):
-			l.nearby = append(l.nearby, text)
-		}
-	})
+	l.end = watchConnections(p.group, toUs, l.saw)
 	return l
+}
+
+// saw notes a connection past the proxy. old is true if it was open before this watch
+// began. To something nearby, that belongs to the app's start. To the outside it matters,
+// because the app can go on using it.
+func (l *lookout) saw(to netip.AddrPort, old bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch text := to.String(); {
+	case to.Port() == dnsPort:
+	case isOutside(to.Addr()):
+		if !slices.Contains(l.outside, text) {
+			l.outside = append(l.outside, text)
+			l.leaving()
+		}
+	case slices.Contains(postgresPorts, to.Port()):
+		if !slices.Contains(l.direct, text) {
+			l.direct = append(l.direct, text)
+		}
+	case !old && !slices.Contains(databasePorts, to.Port()) && !slices.Contains(l.nearby, text):
+		l.nearby = append(l.nearby, text)
+	}
 }
 
 // stop ends the watch. It returns an error if the app reached something outside, and
