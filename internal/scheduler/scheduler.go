@@ -79,6 +79,8 @@ type Options struct {
 	Parallel bool
 	// Quiet is how long to wait for more after a parallel call or a reply.
 	Quiet time.Duration
+	// Linger is how long to wait after the last reply for work that the app carries on with.
+	Linger time.Duration
 	// Stall is how long the app may do nothing at all before the run fails.
 	Stall time.Duration
 }
@@ -254,6 +256,9 @@ type event struct {
 
 // New returns a Scheduler for one run.
 func New(opts Options) *Scheduler {
+	if opts.Linger == 0 {
+		opts.Linger = gridMS * time.Millisecond
+	}
 	if opts.Quiet == 0 {
 		opts.Quiet = time.Millisecond
 	}
@@ -358,7 +363,7 @@ func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(
 // queue when the run is over.
 func (s *Scheduler) next(ctx context.Context) error {
 	stalled := time.Now().Add(s.opts.Stall)
-	linger := time.Now().Add(gridMS * time.Millisecond)
+	linger := time.Now().Add(s.opts.Linger)
 	var silent time.Time // when the app has been silent for long enough
 	for {
 		// Take in everything that has already arrived before judging what is first.
