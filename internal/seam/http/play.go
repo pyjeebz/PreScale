@@ -33,14 +33,19 @@ type Player struct {
 // Detail is what the detectors need to know about a call. It ends up in
 // scheduler.Report.Details.
 type Detail struct {
-	Shape string // see describe
-	Tools []llm.ToolCall
+	Shape, Like string // see settle
+	Tools       []llm.ToolCall
 
 	// Route is the Route of the recorded call that this one is. Empty if there is none.
 	Route string
 	// Own is true if one of the request's own IDs is in the call. Without one, every copy
 	// makes the same call, and which copy made it is partly a guess.
 	Own bool
+	// Known is true if there is no doubt which copy made the call: it has an ID of that copy
+	// in it, or the app passed our trace ID on.
+	Known bool
+	// Reads is true for a POST that only asks for something, as in GraphQL.
+	Reads bool
 }
 
 // Route says where a recorded call went. Calls that differ only in an ID have the same.
@@ -80,7 +85,7 @@ func (p *Player) Recorded() ([]scheduler.Call, error) {
 	for _, s := range st.all {
 		out = append(out, scheduler.Call{
 			Seam: s.call.Seam, Host: s.host, Operation: s.method + " " + s.path, Payload: s.payload,
-			Detail: &Detail{Shape: s.shape, Tools: p.tools(s.live, &s.call)},
+			Detail: &Detail{Shape: s.shape, Tools: p.tools(s.live, &s.call), Route: Route(s.call)},
 		})
 	}
 	return out, nil
@@ -121,18 +126,29 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// A copy's own IDs say whose call this is. Change them back before looking for the
 	// recorded answer.
-	key := r.Header.Get("Idempotency-Key")
+	key := idempotencyKey(r.Header, body)
 	owner := copies.Owner(r.URL.String(), string(body), key)
 	original := *r.URL
 	original.Path, original.RawPath = copies.Restore(r.URL.Path, owner), copies.Restore(r.URL.RawPath, owner)
 	original.RawQuery = copies.Restore(r.URL.RawQuery, owner)
 	l := describe(p.red, r.Method, &original, r.Header, []byte(copies.Restore(string(body), owner)))
-	if sched == nil {
-		if call := p.startup.match("", l); call != nil {
-			p.startup.used("", l)
-			respond(w, call, nil, 0)
+	// What the app does by itself has nothing to do with a request. It can go on after the
+	// start, as when it reads its settings again every few seconds.
+	itself := func() bool {
+		call := p.startup.match("", l)
+		if call == nil {
+			return false
+		}
+		p.startup.used("", l)
+		respond(w, call, nil, 0)
+		return true
+	}
+	if sched == nil || !st.has(l) {
+		if itself() {
 			return
 		}
+	}
+	if sched == nil {
 		refuse(w, l)
 		return
 	}
@@ -142,10 +158,12 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isLLM {
 		seam = "llm"
 	}
-	detail := &Detail{Shape: st.settledShape(l), Own: owner > 0}
+	detail := &Detail{Own: owner > 0, Reads: onlyReads(l, body)}
+	detail.Shape, detail.Like = st.settle(l)
 	if traced := requestFromTrace(r.Header); traced > 0 {
 		owner = traced
 	}
+	detail.Known = owner > 0
 	var call *store.Call
 	var number int
 	var request string
@@ -173,11 +191,50 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "server error", provider, isLLM, llm.ServerError)
 	case scheduler.Disconnect:
 		panic(http.ErrAbortHandler) // net/http's way to drop the connection
+	case scheduler.Early:
+		if !itself() {
+			refuse(w, l)
+		}
 	case scheduler.Unmatched:
 		refuse(w, l)
 	case scheduler.Closed:
 		http.Error(w, "prescale: the run is over", http.StatusServiceUnavailable)
 	}
+}
+
+// keyHeaders are the headers in which services take an idempotency key.
+var keyHeaders = []string{"Idempotency-Key", "X-Idempotency-Key", "PayPal-Request-Id"}
+
+// idempotencyKey returns the key that makes a repeat of a call safe. Some services, such as
+// Square, take it in the body.
+func idempotencyKey(h http.Header, body []byte) string {
+	for _, name := range keyHeaders {
+		if v := h.Get(name); v != "" {
+			return v
+		}
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(body, &doc) != nil {
+		return ""
+	}
+	for name, raw := range doc {
+		var v string
+		if plain(name) == "idempotencykey" && json.Unmarshal(raw, &v) == nil {
+			return v
+		}
+	}
+	return ""
+}
+
+// onlyReads spots a GraphQL query. Every GraphQL call is a POST to one address, and only a
+// mutation changes something.
+func onlyReads(l live, body []byte) bool {
+	var doc struct{ Query string }
+	if l.method != http.MethodPost || !strings.Contains(l.path, "graphql") || json.Unmarshal(body, &doc) != nil {
+		return false
+	}
+	query := strings.TrimSpace(doc.Query)
+	return strings.HasPrefix(query, "query") && !strings.Contains(query, "mutation") || strings.HasPrefix(query, "{")
 }
 
 func respond(w http.ResponseWriter, call *store.Call, copies *Copies, request int) {
