@@ -252,15 +252,64 @@ func (b *bench) turnedAway(visits []*visit) string {
 	return fmt.Sprintf("%s got %s before the app called anything that matters.", requestsText(n, len(visits)), replyText(status))
 }
 
-// unknown names a call that the app made and the recording doesn't have.
-func unknown(rep scheduler.Report, visits []*visit) string {
-	op, by := "", map[string]bool{}
-	for _, e := range rep.Events {
-		if e.Status == "unmatched" && (op == "" || op == e.Operation) {
-			op, by[e.LogicalRequestID] = e.Operation, true
+// strays sorts out the calls that the app made and the recording doesn't have. trouble is
+// about one that keeps the run from saying anything, and expected lists the others.
+//
+// An app may well do something else once a call has failed, such as report the error or give
+// the money back. No recording of a request that worked has that call. But if the answer to
+// a call was lost, its work may be done, and then another call can do it twice. Only the
+// settings can say that such a call does no harm.
+func (r *Runner) strays(rep scheduler.Report, visits []*visit) (trouble string, expected []string) {
+	failed, lost := map[string]bool{}, map[string]bool{} // by request; "" is any of them
+	op, after, by := "", false, map[string]bool{}
+	for i, e := range rep.Events {
+		if e.Direction != "outbound" {
+			continue
+		}
+		who := e.LogicalRequestID
+		if e.Status != "unmatched" {
+			for _, w := range []string{who, ""} {
+				failed[w] = failed[w] || e.Status != "ok"
+				lost[w] = lost[w] || e.Status == "timeout"
+			}
+			continue
+		}
+		if d, ok := rep.Details[i].(*httpseam.Detail); ok && !d.Known {
+			who = ""
+		}
+		verb, _, _ := strings.Cut(e.Operation, " ")
+		reads := slices.Contains([]string{"GET", "HEAD", "OPTIONS"}, verb)
+		harmless := slices.ContainsFunc(r.Config.Invariants.IgnoreDuplicates, func(p string) bool { return strings.HasPrefix(e.Operation, p) })
+		if harmless || failed[who] && (reads || !lost[who]) {
+			if !slices.Contains(expected, e.Operation) {
+				expected = append(expected, e.Operation)
+			}
+			continue
+		}
+		if op == "" {
+			op, after = e.Operation, lost[who]
+		}
+		if op == e.Operation {
+			by[e.LogicalRequestID] = true
 		}
 	}
-	return fmt.Sprintf("%s made %s, which isn't in the recording.", requestsText(len(by), len(visits)), op)
+	if op == "" {
+		return "", expected
+	}
+	trouble = fmt.Sprintf("%s made %s, which isn't in the recording.", requestsText(len(by), len(visits)), op)
+	if after {
+		trouble += " The answer to an earlier call was lost, so this one could do its work a second time. If it can't, as with an error report, add it to invariants.ignore_duplicates."
+	}
+	return trouble, expected
+}
+
+// strayNote names the calls that a run passed without being able to test.
+func (r *Runner) strayNote(l level) string {
+	if l.status != store.StatusPass || l.report.Unmatched == 0 {
+		return ""
+	}
+	_, ops := r.strays(l.report, nil)
+	return fmt.Sprintf("After a call failed, the app made %s, which isn't in the recording. PreScale answered with an error, and can't say whether that part works.", strings.Join(ops, " and "))
 }
 
 // notCalled names a call that broke a rule when the seed was saved, if no request makes it
