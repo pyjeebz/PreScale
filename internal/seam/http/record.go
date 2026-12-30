@@ -196,15 +196,16 @@ func (r *Recorder) NoteStatement(seam string) (done func(fill func(*store.Call))
 // calls done with a copy of both, once the answer is complete.
 func (r *Recorder) forward(w http.ResponseWriter, req *http.Request, target *url.URL, record bool, done func(store.Exchange)) {
 	began := time.Now()
+	address := *target
+	address.User = nil // a password with a mask in it makes an address that can't be read again
 	ex := store.Exchange{Request: store.Request{
-		Method: req.Method, URL: target.String(),
+		Method: req.Method, URL: address.String(),
 		Header: cleanHeader(req.Header, "Accept-Encoding", "Content-Length"),
 	}}
+	address.RawQuery = "" // errors don't need it, and it often has a key in it
 	fail := func(err error) {
 		if record {
-			r.update(func() {
-				r.err = errors.Join(r.err, fmt.Errorf("%s %s: %w", req.Method, target.Redacted(), err))
-			})
+			r.update(func() { r.err = errors.Join(r.err, fmt.Errorf("%s %s: %w", req.Method, &address, err)) })
 		}
 		http.Error(w, "prescale: "+err.Error(), http.StatusBadGateway)
 	}
@@ -213,7 +214,17 @@ func (r *Recorder) forward(w http.ResponseWriter, req *http.Request, target *url
 		fail(err)
 		return
 	}
-	ex.Request.Body = body
+	var ok bool
+	if ex.Request.Body, ok = unpacked(req.Header, body); ok {
+		ex.Request.Header.Del("Content-Encoding")
+	}
+	finish := func(answer []byte) {
+		ex.DurationMS = time.Since(began).Milliseconds()
+		if ex.Response.Body, ok = unpacked(ex.Response.Header, answer); ok {
+			ex.Response.Header.Del("Content-Encoding")
+		}
+		done(ex)
+	}
 	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 
 	(&httputil.ReverseProxy{
@@ -243,18 +254,15 @@ func (r *Recorder) forward(w http.ResponseWriter, req *http.Request, target *url
 				if err != nil {
 					return err
 				}
-				ex.Response.Body, ex.DurationMS = b, time.Since(began).Milliseconds()
 				resp.Body = io.NopCloser(bytes.NewReader(b))
-				done(ex)
+				finish(b)
 				return nil
 			}
 			resp.Body = &tee{ReadCloser: resp.Body, done: func(b []byte, err error) {
-				ex.Response.Body = b
-				ex.DurationMS = time.Since(began).Milliseconds()
 				if err != nil {
-					r.update(func() { r.err = errors.Join(r.err, fmt.Errorf("%s %s: %w", req.Method, target.Redacted(), err)) })
+					r.update(func() { r.err = errors.Join(r.err, fmt.Errorf("%s %s: %w", req.Method, &address, err)) })
 				}
-				done(ex)
+				finish(b)
 			}}
 			return nil
 		},
