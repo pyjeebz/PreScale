@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -316,6 +317,66 @@ func TestWhoseCallItWasIsAGuess(t *testing.T) {
 		}
 		for _, id := range tt.by {
 			add(store.Event{LogicalRequestID: id, Direction: "outbound", Seam: "http", Operation: "POST /v1/charges", Status: "ok"}, &httpseam.Detail{Route: b.goals[0].route, Own: tt.own})
+		}
+		if got := b.missed(plan{}, rep, b.visits(rep)); (got == "") != (tt.want == "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// Which call was refused to whom is a guess as well. There is room for 2 calls at once here, and
+// the app asks two services at the same time, up to 3 times each.
+func TestWhoWasRefusedIsAGuess(t *testing.T) {
+	_, flow := setup(t, "plain", nil)
+	flow = recorded(flow, "/quotes", cart, "POST air.localhost/quotes {}", "POST sea.localhost/quotes {}")
+	b := &bench{flow: flow, goals: goals(flow, nil), copies: httpseam.NewCopies(flow, httpseam.UsualNames)}
+	type calls struct {
+		by, to string
+		ok     bool
+		times  int // one after another
+	}
+	// 2 and 4 were refused. The calls of 2 were put down to 4, and one of 3 to 2. That is what
+	// happened in a run on a busy machine.
+	wrong := []calls{
+		{"1", "air", true, 1}, {"1", "sea", true, 1}, {"3", "air", true, 1}, {"2", "sea", true, 1},
+		{"4", "air", false, 3}, {"4", "air", false, 3}, {"4", "sea", false, 3}, {"4", "sea", false, 3},
+	}
+	for name, tt := range map[string]struct {
+		sent  int // how often each request was delivered
+		calls []calls
+		want  string
+	}{
+		"all of them asked": {1, wrong, ""},
+		// Then 4 calls at once can be from only 2 requests.
+		"each was delivered twice": {2, wrong, "1 of 4 requests never made POST /quotes"},
+		"one never asked": {1, []calls{
+			{"1", "air", true, 1}, {"1", "sea", true, 1}, {"3", "air", true, 1}, {"3", "sea", true, 1},
+			{"4", "air", false, 3}, {"4", "sea", false, 3},
+		}, "1 of 4 requests never made POST /quotes"},
+		// As many calls were refused as in the first case.
+		"one never asked, and one kept on asking": {1, []calls{
+			{"1", "air", true, 1}, {"1", "sea", true, 1}, {"3", "air", true, 1}, {"3", "sea", true, 1},
+			{"4", "air", false, 6}, {"4", "sea", false, 6},
+		}, "1 of 4 requests never made POST /quotes"},
+	} {
+		var rep scheduler.Report
+		add := func(e store.Event, detail any) {
+			rep.Events, rep.Details = append(rep.Events, e), append(rep.Details, detail)
+		}
+		for i := range 4 * tt.sent {
+			add(store.Event{LogicalRequestID: fmt.Sprint(i%4 + 1), Direction: "inbound", Status: "200"}, nil)
+		}
+		for try := range 6 {
+			for _, c := range tt.calls {
+				if try >= c.times {
+					continue
+				}
+				e := store.Event{LogicalRequestID: c.by, Direction: "outbound", Seam: "http", Operation: "POST /quotes", VirtualTSMS: int64(5 * try), DurationMS: 5, Status: "429"}
+				if c.ok {
+					e.DurationMS, e.Status = 100, "ok"
+				}
+				add(e, &httpseam.Detail{Route: "POST " + c.to + ".localhost/quotes"})
+			}
 		}
 		if got := b.missed(plan{}, rep, b.visits(rep)); (got == "") != (tt.want == "") || !strings.Contains(got, tt.want) {
 			t.Errorf("%s: %q, want %q", name, got, tt.want)
