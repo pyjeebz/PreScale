@@ -5,8 +5,9 @@
 #   site/deploy.sh --prod   the real site, and then checks that it serves this version
 #   site/deploy.sh --check  only the check
 #
-# Run it after changing install.sh, install.ps1, docs/llms.txt, landing-page or site. The
-# Vercel project isn't connected to GitHub, so nothing else publishes them.
+# Run it after changing install.sh, install.ps1, docs/llms.txt, landing-page or site, or the
+# scheduler or the rules, which the playground runs. The Vercel project isn't connected to
+# GitHub, so nothing else publishes them. It needs Go and Node.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,6 +23,7 @@ pages=(install install.ps1 llms.txt)
 case ${1:-} in
   --check) ;;
   --prod | "")
+    landing-page/scripts/engine.sh
     # The page is built from a copy, because a build would break a dev server that is running.
     tar -C landing-page --exclude=./node_modules --exclude=./.next --exclude=./out -cf - . | tar -C "$build" -xf -
     (cd "$build" && npm ci --no-audit --no-fund --loglevel=error && NEXT_TELEMETRY_DISABLED=1 npm run build) >&2
