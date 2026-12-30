@@ -62,7 +62,7 @@ const (
 	marginMS = 10
 	// behindMS is how long to wait for an app that replied, and carries on by itself with a call
 	// that went wrong. Nothing says when it is done with that, and it may sleep before a retry.
-	behindMS = 2000
+	behindMS = 5000
 	// togetherMS is how long the app has to be silent after it acted by itself. Requests that
 	// give up at the same moment don't all say so at once, least of all on a busy machine.
 	togetherMS = 5
@@ -81,6 +81,9 @@ type Options struct {
 	Quiet time.Duration
 	// Linger is how long to wait after the last reply for work that the app carries on with.
 	Linger time.Duration
+	// Same reports whether a call is one that a fault is for. By default, it is one whose
+	// operation starts with the fault's Match.
+	Same func(match, operation string) bool
 	// Stall is how long the app may do nothing at all before the run fails.
 	Stall time.Duration
 }
@@ -96,6 +99,7 @@ const (
 	Disconnect               // drop the connection
 	Unmatched                // nothing was recorded for this call
 	Closed                   // the run is over
+	Early                    // no request was sent yet, so this is the app's start
 )
 
 // Answer tells the seam what to do with a call.
@@ -150,6 +154,9 @@ type Report struct {
 	// Disturbed counts answers the app gave up on because PreScale was late with them,
 	// and not because of the schedule. A run where this happened can't be trusted.
 	Disturbed int
+	// Behind lists the requests that had replied when one of their calls went wrong, and that
+	// didn't try it again for as long as we waited.
+	Behind []string
 	// Starved says that the machine was too busy to be sure of the order. One pass isn't
 	// enough then. See pulse and when.
 	Starved bool
@@ -256,6 +263,9 @@ type event struct {
 
 // New returns a Scheduler for one run.
 func New(opts Options) *Scheduler {
+	if opts.Same == nil {
+		opts.Same = func(match, operation string) bool { return strings.HasPrefix(operation, match) }
+	}
 	if opts.Linger == 0 {
 		opts.Linger = gridMS * time.Millisecond
 	}
@@ -335,6 +345,11 @@ func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(
 			return s.report, err
 		}
 		if s.queue.Len() == 0 {
+			for _, th := range s.threads {
+				if th.done && th.running && th.open == 0 {
+					s.report.Behind = append(s.report.Behind, requestID(th.request))
+				}
+			}
 			return s.report, nil
 		}
 		ev := heap.Pop(&s.queue).(*event)
@@ -627,6 +642,11 @@ func (s *Scheduler) handle(m message) {
 	default:
 		c := m.call
 		th := s.owner(c)
+		if th == nil {
+			c.settled = true
+			c.reply <- Answer{Action: Early}
+			return
+		}
 		at := s.clock
 		if s.heldUp(th) {
 			c.since = th.sinceV
@@ -940,7 +960,7 @@ func (s *Scheduler) full(h *host) (waitMS int64, full bool) {
 func (s *Scheduler) fault(c *call) *config.Fault {
 	for i := range s.opts.Faults {
 		f := &s.opts.Faults[i]
-		if f.Type == "duplicate_webhook" || f.Type == "db_pause" && c.Conn == "" || !strings.HasPrefix(c.Operation, f.Match) {
+		if f.Type == "duplicate_webhook" || f.Type == "db_pause" && c.Conn == "" || !s.opts.Same(f.Match, c.Operation) {
 			continue
 		}
 		key := strconv.Itoa(c.th.request) + "/" + strconv.Itoa(i)
