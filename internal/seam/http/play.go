@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,28 @@ type Player struct {
 type Detail struct {
 	Shape string // see describe
 	Tools []llm.ToolCall
+
+	// Route is the Route of the recorded call that this one is. Empty if there is none.
+	Route string
+	// Own is true if one of the request's own IDs is in the call. Without one, every copy
+	// makes the same call, and which copy made it is partly a guess.
+	Own bool
+}
+
+// Route says where a recorded call went. Calls that differ only in an ID have the same.
+func Route(c store.Call) string {
+	u, err := url.Parse(c.Request.URL)
+	if err != nil {
+		return c.Request.Method + " " + c.Request.URL
+	}
+	return c.Request.Method + " " + u.Host + shape(u.EscapedPath())
+}
+
+// Blank takes the IDs out of the path of an operation such as "PUT /v1/orders/123". An
+// app may make up new ones on every run.
+func Blank(operation string) string {
+	method, path, _ := strings.Cut(operation, " ")
+	return method + " " + shape(path)
 }
 
 // NewPlayer returns a Player for a recorded flow. red must be the one the flow was
@@ -119,13 +142,13 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isLLM {
 		seam = "llm"
 	}
+	detail := &Detail{Shape: st.settledShape(l), Own: owner > 0}
 	if traced := requestFromTrace(r.Header); traced > 0 {
 		owner = traced
 	}
 	var call *store.Call
 	var number int
 	var request string
-	detail := &Detail{Shape: st.settledShape(l)}
 	answer := sched.Do(r.Context(), scheduler.Call{
 		Seam: seam, Host: l.host, Operation: l.method + " " + l.path, Payload: l.payload, Shape: detail.Shape,
 		Key: key, Request: owner, Detail: detail,
@@ -134,7 +157,7 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if call = st.match(request, l); call == nil {
 				return 0, false
 			}
-			detail.Tools = p.tools(l, call)
+			detail.Tools, detail.Route = p.tools(l, call), Route(*call)
 			return call.DurationMS, true
 		},
 	})
