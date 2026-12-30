@@ -91,6 +91,7 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "prescale: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	body, _ = unpacked(r.Header, body) // as it was recorded
 	p.mu.Lock()
 	sched, st, copies := p.sched, p.stubs, p.copies
 	p.mu.Unlock()
