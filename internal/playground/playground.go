@@ -305,7 +305,7 @@ func advice(l level, replay bool) string {
 	case l.reason == store.ReasonSeamUnmatched:
 		return "The app made a call that wasn't recorded, or none at all. Don't treat this as fixed. If the app's calls changed on purpose, record the flow again."
 	case l.reason == store.ReasonMachineTooSlow:
-		return "The app gave up on calls that weren't held back. This machine is too busy, or the app's timeout is under about 200 ms."
+		return "The app gave up on calls that PreScale wasn't holding back. This machine is too busy, or the app's timeout is too short for so many copies."
 	case l.status == store.StatusPass && replay:
 		return "The same trouble happened again, and every rule held."
 	}
