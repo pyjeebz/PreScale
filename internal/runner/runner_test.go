@@ -57,7 +57,7 @@ func runTestApp(mode string) {
 		}
 	}
 	if mode == "early" {
-		_, _ = http.Post("http://api.localhost/v1/login", "", nil) // not past the proxy, so it is fine
+		_, _ = http.Post("http://api.localhost:"+os.Getenv("PAY_PORT")+"/v1/login", "", nil) // not past the proxy, so it is fine
 		sneak()
 		switch os.Getenv("NEXT") {
 		case "exit":
