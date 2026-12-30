@@ -54,3 +54,37 @@ func TestAppStopsWithUs(t *testing.T) {
 		}
 	}
 }
+
+// An app may close a connection to us before it has read all of an answer. That raises the
+// same signal as a closed output, and must not end anything.
+func TestClosedConnectionIsNoReasonToStop(t *testing.T) {
+	t.Parallel()
+	p := newProject(t)
+	bin := filepath.Join(t.TempDir(), "prescale")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, "record", "--", "./shop.exe", "-addr", p.app, "-fake-addr", p.services)
+	cmd.Dir = p.dir
+	progress, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := bufio.NewScanner(progress)
+	for lines.Scan() && !strings.Contains(lines.Text(), "now send") {
+		continue
+	}
+	_ = cmd.Process.Signal(syscall.SIGPIPE)
+	time.Sleep(300 * time.Millisecond)
+	if conn, err := net.Dial("tcp", p.app); err != nil {
+		t.Error("it stopped the app")
+	} else {
+		conn.Close()
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	go func() { _, _ = io.Copy(io.Discard, progress) }()
+	_ = cmd.Wait()
+}
