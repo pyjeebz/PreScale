@@ -180,6 +180,9 @@ func (p plan) with(copies int) string {
 	text := copiesText(copies)
 	if len(p.faults) > 0 {
 		text += strings.TrimRight(", "+p.faults[0].Type+" "+p.faults[0].Match, " ")
+		if f := p.faults[0]; f.Type == "duplicate_webhook" && f.DelayMS == 1 {
+			text += " at the same moment"
+		}
 	}
 	return text
 }
@@ -261,7 +264,10 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 		return scheduler.Report{}, err
 	}
 	if b.database != nil {
-		b.database.Use(&pgseam.Run{Gate: s, Owner: copies.Owner, Restore: copies.Restore, Recorded: b.shapes})
+		b.database.Use(&pgseam.Run{
+			Gate: s, Owner: copies.Owner, Restore: copies.Restore, Recorded: b.shapes,
+			Done: func(st *pgseam.Statement) { s.Answered(st) },
+		})
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -350,9 +356,10 @@ func sameCall(match, operation string) bool {
 
 // unsure reports whether it is only a guess which copy made a call. The scheduler goes by
 // what the app does right after it was given something. That fails if the app does several
-// things at once.
-func (b *bench) unsure(n int, detail any) bool {
-	if n < 2 || !b.flow.Parallel && !b.goesOn() {
+// things at once, or if one request waits for something that another has, such as one of the
+// app's database connections.
+func unsure(n int, detail any) bool {
+	if n < 2 {
 		return false
 	}
 	switch d := detail.(type) {
@@ -362,6 +369,13 @@ func (b *bench) unsure(n int, detail any) bool {
 		return !d.Own
 	}
 	return false
+}
+
+// isMixed reports whether a call had the IDs of two copies in it. Then an answer went to the
+// wrong copy before that, and what the app did after it means nothing.
+func isMixed(detail any) bool {
+	d, ok := detail.(*httpseam.Detail)
+	return ok && d.Mixed
 }
 
 // judge decides between pass, fail and inconclusive. A run only passes when it reached
@@ -376,10 +390,12 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 		deliveries = 2
 	}
 	var live []detector.Call
+	mixed := false
 	for i, e := range rep.Events {
 		if e.Direction == "outbound" {
 			c := observed(e, rep.Details[i])
-			c.Unsure = b.unsure(n, rep.Details[i])
+			c.Unsure = unsure(n, rep.Details[i])
+			mixed = mixed || n > 1 && isMixed(rep.Details[i])
 			live = append(live, c)
 		}
 	}
@@ -397,6 +413,8 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 	switch {
 	case rep.Disturbed > 0:
 		return inconclusive(store.ReasonMachineTooSlow, "")
+	case mixed && (len(l.found.Violations) > 0 || away != "" || stray != "" || missed != ""):
+		return inconclusive(store.ReasonMixedUp, "The app did several things at once for each request, and some requests got the answers of others.")
 	case len(l.found.Violations) > 0:
 		l.status = store.StatusFail
 		return l
