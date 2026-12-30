@@ -14,6 +14,7 @@ const FOOTER_COLUMNS = [
     links: [
       { label: "Docs", href: "/docs" },
       { label: "Quickstart", href: "/docs/quickstart" },
+      { label: "Playground", href: "/playground" },
       { label: "Example App", href: `${REPO_URL}/tree/main/examples/buggy-checkout-agent` },
       { label: "Fault Profiles", href: "/docs/reference/faults" },
       { label: "Exit Codes", href: "/docs/reference/results#exit-codes" },
@@ -61,11 +62,11 @@ export function FooterSection({ onCopy }: FooterSectionProps) {
 
       <div className="relative z-10 mx-auto max-w-7xl px-4 pb-16 pt-28 sm:px-6 sm:pt-36">
         {/* Final CTA */}
-        <div className="mx-auto mb-28 max-w-2xl text-center">
+        <div className="mb-28 text-center">
           <div className="font-mono-code mb-3 text-xs text-[#B8B8B8] opacity-75">
             seed: 4819 · exit 0
           </div>
-          <h2 className="font-serif-display mb-4 text-5xl font-normal leading-[1.04] text-white sm:text-[78px]">
+          <h2 className="font-serif-display mb-4 whitespace-nowrap text-[min(9vw,78px)] font-normal leading-[1.04] text-white">
             Find the breaking point.
           </h2>
           <p className="mb-8 text-base text-[#B8B8B8] sm:text-lg">
