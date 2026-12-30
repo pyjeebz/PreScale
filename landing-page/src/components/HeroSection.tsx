@@ -9,7 +9,6 @@ import {
   INSTALL_COPIED,
   INSTALL_UNIX,
   INSTALL_WINDOWS,
-  RELEASED,
   type BoundaryItem,
 } from "@/data/content";
 import { OpticalRayFanCanvas } from "./OpticalRayFanCanvas";
@@ -66,7 +65,7 @@ export function HeroSection({ isDark, onJumpMcp, onCopy }: HeroSectionProps) {
           style={{ color: "var(--ps-muted-fg)" }}
         >
           <span aria-hidden="true">↳</span>
-          <span>{RELEASED ? "" : "First release coming soon. "}Try it in your browser</span>
+          <span>Try it in your browser</span>
         </Link>
 
         <h1 className="font-serif-display hero-reveal mb-5 text-5xl font-normal leading-[1.03] sm:text-[80px]">
