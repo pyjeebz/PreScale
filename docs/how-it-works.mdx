@@ -49,7 +49,7 @@ PreScale can't control the clock, threads or random numbers inside your app. An 
 
 ## When it can't tell
 
-A result is a pass only if your app reached the code under test. If a "fix" makes the app return early, the bug never gets a chance to appear. PreScale then says [inconclusive](/reference/results#why-a-run-is-inconclusive) instead of turning green.
+A result is a pass only if every request got [as far as the recorded one](/reference/results#what-a-pass-means). If a "fix" makes the app return early, the bug never gets a chance to appear. PreScale then says [inconclusive](/reference/results#why-a-run-is-inconclusive) instead of turning green.
 
 export const LimitModel = () => {
   const [copies, setCopies] = useState(11);
