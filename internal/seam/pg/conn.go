@@ -444,7 +444,7 @@ func (c *conn) fromServer() {
 			return
 		}
 		size := int64(binary.BigEndian.Uint32(head[1:])) + 1
-		if strings.IndexByte("CIsEZGK", head[0]) < 0 {
+		if strings.IndexByte("CIsEZGKR", head[0]) < 0 {
 			if _, err := io.CopyN(out, in, size); err != nil {
 				return
 			}
@@ -467,6 +467,11 @@ func (c *conn) fromServer() {
 // to the app: the same message, unless it is about something that we did.
 func (c *conn) note(m []byte) []byte {
 	body := m[5:]
+	if m[0] == 'R' {
+		// This way of logging in proves that both ends share one TLS connection. Here the
+		// database has one with us, and the app has none.
+		return message('R', bytes.Replace(body, []byte("SCRAM-SHA-256-PLUS\x00"), nil, 1))
+	}
 	if m[0] == 'K' {
 		c.p.mu.Lock()
 		c.key = string(body)
