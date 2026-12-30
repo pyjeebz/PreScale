@@ -16,7 +16,7 @@ A POST, a PATCH or an INSERT happened more often than in the recording.
 
 **Usual fix:** send one stable `Idempotency-Key` for every try, made from something that identifies the order and not from the time or a random number. In a database, use a unique key with `ON CONFLICT DO NOTHING`.
 
-If a call may repeat, such as one that writes a log line, add it to `ignore_duplicates`.
+If a call may repeat, such as one that writes a log line, add it to `ignore_duplicates`. A request may then leave it out too.
 
 ## retry_amplification
 
