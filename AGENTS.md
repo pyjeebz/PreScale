@@ -133,7 +133,7 @@ Read the comments on `conn` and `pass` in `internal/seam/pg/conn.go` before chan
 - `install.sh` and `install.ps1` depend on the archive names in `.goreleaser.yaml`. `action/check-dist.sh` checks that they fit.
 - To release: push a tag such as `v0.1.0`. `release.yml` runs all of CI and makes a draft. Read it, then press Publish on GitHub. Only the owner does this.
 - Homebrew is off until the repository has a `TAP_GITHUB_TOKEN` secret that can write to `pyjeebz/homebrew-tap`. Try the cask on a Mac first: macOS may block it, because the program isn't signed by Apple.
-- After the first release, take "there is no release yet" out of the README, set `RELEASED` to `true` in `landing-page/src/data/content.ts`, and take it out of the banner in `docs/docs.json`, `docs/install.mdx` and `docs/guides/pull-requests.mdx`.
+- Before tagging, check that the README is right for that release, because the archives contain it. After publishing, raise the version in `cmd/prescale/main.go` to the next one with `-dev`, and run `site/deploy.sh --prod`.
 
 ## prescale.dev
 
@@ -166,7 +166,7 @@ Do these in order. Don't start one until the one before it passes.
 - [x] 5. Gate: 100 of 100 reruns of a failing seed give the same status, `breaking_concurrency` and violation types (`TestSameSeedSameAnswer`)
 - [x] 6. MCP server, README and `docs/llms.txt`
 - [x] 7a. Postgres seam and the pool starvation detector
-- [x] 7b. GitHub Action, CI, releases and the install script. Tested on one machine; not yet run on GitHub itself
+- [x] 7b. GitHub Action, CI, releases and the install scripts
 
 ## Check your work
 
