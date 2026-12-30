@@ -74,11 +74,29 @@ type app struct {
 func main() {
 	// Whatever ends us has to stop the app under test too, so let commands finish cleanly:
 	// after Ctrl-C, when the terminal closes, and when nobody reads our output any more.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
-	a := &app{ctx: ctx, dir: ".", stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	// SIGPIPE doesn't say who has gone. It also comes when the app closes a connection early,
+	// which is its right. So take it and do nothing, and look at our own output instead. The
+	// app would inherit it if we ignored it.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	a := &app{ctx: ctx, dir: ".", stdin: os.Stdin, stdout: watched{os.Stdout, stop}, stderr: watched{os.Stderr, stop}}
 	code := a.run(os.Args[1:])
 	stop()
 	os.Exit(code)
+}
+
+// watched stops everything when nobody reads our output any more.
+type watched struct {
+	io.Writer
+	stop func()
+}
+
+func (w watched) Write(b []byte) (int, error) {
+	n, err := w.Writer.Write(b)
+	if errors.Is(err, syscall.EPIPE) {
+		w.stop()
+	}
+	return n, err
 }
 
 // commands return an exit code, or an error that says why there is no result.
