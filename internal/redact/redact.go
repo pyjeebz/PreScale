@@ -8,6 +8,9 @@
 // So masking has to give the same answer every time, and change nothing more when it
 // is done twice.
 //
+// A value that was masked in one place can turn up in another, such as a token in the
+// address of the next call. See Learn.
+//
 // Known limit: a secret split across several streamed chunks can't be spotted by
 // its shape, because no single chunk holds all of it.
 package redact
@@ -25,6 +28,9 @@ const Mask = "[REDACTED]"
 // Redactor masks secrets. It is safe for concurrent use.
 type Redactor struct {
 	extra map[string]bool
+	known []string        // secret wherever they turn up; see Learn
+	found map[string]bool // what was masked, while learning
+	whole bool            // see Call
 }
 
 // New returns a Redactor that masks the default names plus the extra ones. The
@@ -116,7 +122,7 @@ func (r *Redactor) Output(s string) (string, int) {
 // URL masks secrets in an address, or in the part of one from the path on.
 func (r *Redactor) URL(s string) (string, int) {
 	return settle(s, func(s string) (string, int) {
-		p := &pass{r: r}
+		p := &pass{r: r, address: true}
 		return p.url(s), p.n
 	})
 }
@@ -129,12 +135,18 @@ type pass struct {
 	// exact keeps the length of what it masks. In a binary format, the length of a text is
 	// often written in front of it.
 	exact bool
-	depth int // of addresses inside addresses
-	n     int // how many values it has masked
+	// address is true for the address of a call. It is recognized by its host, so that stays.
+	address bool
+	depth   int // of addresses inside addresses
+	n       int // how many values it has masked
 }
 
 // hide masks a whole value.
-func (p *pass) hide(s string) string {
+func (p *pass) hide(s string) string { return p.cover(s, true) }
+
+// cover is hide. sure is false if the value may be harmless, and only had to be masked
+// because of what is around it.
+func (p *pass) cover(s string, sure bool) string {
 	masked := Mask
 	if p.exact {
 		if masked = ""; len(s) >= len(Mask) {
@@ -152,6 +164,7 @@ func (p *pass) hide(s string) string {
 		}
 	}
 	p.n++
+	p.r.learn(s, sure)
 	return masked
 }
 
@@ -204,7 +217,6 @@ func (p *pass) url(s string) string {
 		return front
 	}
 	p.depth++
-	defer func() { p.depth-- }()
 	pairs := strings.Split(query, "&")
 	for i, pair := range pairs {
 		name, v, ok := strings.Cut(pair, "=")
@@ -226,7 +238,8 @@ func (p *pass) url(s string) string {
 		}
 		pairs[i] = name + "=" + v
 	}
-	return front + "?" + strings.Join(pairs, "&")
+	p.depth--
+	return p.knownValues(front + "?" + strings.Join(pairs, "&"))
 }
 
 // isKeyParam spots the key for a service in ?key= and ?appid=. A name for something else,
