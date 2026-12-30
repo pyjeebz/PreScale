@@ -49,7 +49,7 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never trust a single pass with `Starved` set.** The machine was too busy to be sure of the order, so it has to pass twice. See `level` in `internal/runner/level.go`.
 - **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux and Windows, which stops the run. It looks from the app's first moment, because a connection made then can carry every later call. Never turn either into a warning.
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it. What PreScale repeats of an app's output goes through `Redactor.Output`.
-- **Never mask a live call differently from a recorded one.** `describe` in `internal/seam/http/stubs.go` masks the address and the body as `internal/store` does. Otherwise a replay can't find the recorded answer. Masking a second time must change nothing.
+- **Never mask a live call differently from a recorded one.** `describe` in `internal/seam/http/stubs.go` masks the address and the body as `internal/store` does, with `Redactor.Call`. Otherwise a replay can't find the recorded answer. Masking a second time must change nothing. A recording also masks a value wherever else it turns up; see `Learn` in `internal/redact/known.go`, and `recorded` in `stubs.go` for a live call that can't know that.
 - **Never report a breaking number under load that broke only once** without saying so. See `sweep` in `internal/runner/runner.go`.
 - **Never let a request that stopped early count towards a pass.** Each one has to make the recorded calls that change something, or have a good reason not to. See `missed` in `internal/runner/reach.go`.
 - **Never guess what an ID looks like, or whose call it is.** Compare a call word by word with the recorded ones; see `internal/seam/http/shape.go`. If the app does several things at once and a call has no ID in it, count the calls of all requests together; see `unsure` in `internal/runner/level.go`.
@@ -111,7 +111,7 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 - WebSockets, HTTP/2-only services and gRPC aren't supported.
 - A webhook with a signature is turned away, because the signature is masked and the copies differ. Switch the check off in test mode.
 - Secrets in a request's body or address are masked, so a login route itself can't be replayed.
-- A secret in a path, or under a harmless name such as `key`, is only masked if its shape is known. See `docs/reference/privacy.mdx`.
+- A secret in a path, or under a harmless name such as `key`, is only masked if its shape is known, or if the recording also has it in a place where it is masked. See `docs/reference/privacy.mdx`.
 - A body compressed with anything but gzip can't be searched for secrets. A call's own body is then left out, with a note. If it is the request or an answer, nothing is saved.
 - PreScale refuses a database address outside this machine or network, and replaces paid services' keys. For an address the app reads from its own `.env` file, it notices the connection instead, but not on macOS.
 - A local database keeps what replays write to it. Set `target.reset_cmd`.
