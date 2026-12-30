@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pyjeebz/prescale/internal/config"
@@ -40,13 +41,13 @@ const (
 	// a millisecond, which would hide every overlap, and a 30 second model call would
 	// make a replay slow without telling us more.
 	minLatencyMS = 100
-	minQueryMS   = 5 // the same for a database, which really is quick
+	minQueryMS   = 2 // the same for a database, which really is quick
 	maxLatencyMS = 1000
 
 	rejectMS      = 5      // a 429 or 500 comes back quickly
 	latencyMS     = 1000   // extra time for a "latency" fault that doesn't say
 	pauseMS       = 150    // the same for a "db_pause" fault
-	duplicateMS   = 50     // a repeated delivery arrives while the first is in progress
+	duplicateMS   = 50     // a repeated delivery arrives this much later, unless the fault says when
 	defaultHangMS = 10_000 // how long a "timeout" fault holds an answer back
 	minuteMS      = 60_000
 
@@ -164,11 +165,14 @@ type Report struct {
 
 // Scheduler runs one schedule. Use a new one for each run.
 type Scheduler struct {
-	opts    Options
-	in      chan message
-	over    chan struct{}
-	queue   eventQueue
-	clock   int64
+	opts      Options
+	in        chan message
+	over      chan struct{}
+	queue     eventQueue
+	clock     int64
+	answersMu sync.Mutex
+	answers   []answer // see Answered
+
 	letIn   int64 // the virtual time of the last call that was let in
 	wrong   bool  // something was heard of too late to be put in order; see when
 	threads []*thread
@@ -203,6 +207,7 @@ type thread struct {
 	sinceV  int64
 	sinceR  time.Time
 	refused bool // was just told "too many requests"
+	asking  any  // the statement that the database is working on, which can wait for a lock
 
 	event int // index of its inbound event
 }
@@ -243,6 +248,7 @@ type message struct {
 
 	host, conn string // a connection that closed
 	opening    int    // 1 when a connection starts to open, -1 when it has
+	answered   bool   // there is something new in Scheduler.answers
 }
 
 type kind int
@@ -322,10 +328,10 @@ func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	deliveries := 1
+	deliveries, apart := 1, int64(0)
 	for _, f := range s.opts.Faults {
 		if f.Type == "duplicate_webhook" {
-			deliveries = 2
+			deliveries, apart = 2, int64(cmp.Or(f.DelayMS, duplicateMS))
 		}
 	}
 	for d := range deliveries {
@@ -334,7 +340,7 @@ func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(
 			th.rank = s.draw("rank", strconv.Itoa(th.id))
 			th.taken = th
 			s.threads = append(s.threads, th)
-			heap.Push(&s.queue, &event{at: int64(d) * duplicateMS, kind: kindStart, th: th})
+			heap.Push(&s.queue, &event{at: int64(d) * apart, kind: kindStart, th: th})
 			s.report.FaultsFired += d
 		}
 	}
@@ -434,7 +440,7 @@ func (s *Scheduler) readyAt(ev *event) time.Time {
 	for _, th := range s.threads {
 		// At the same moment only calls compete with each other, for room on a host.
 		wait := ev.at - th.sinceV
-		if !th.running || wait < 0 || wait == 0 && ev.kind != kindArrive {
+		if !th.running || th.asking != nil || wait < 0 || wait == 0 && ev.kind != kindArrive {
 			continue
 		}
 		// Something the app does during this grid step counts as happening at its
@@ -605,7 +611,9 @@ func (s *Scheduler) resume(th *thread) {
 
 // handle notes something the app did and queues it at the virtual time it happened.
 func (s *Scheduler) handle(m message) {
+	s.hearAnswers()
 	switch {
+	case m.answered: // done
 	case m.opening != 0:
 		s.opening += m.opening
 
@@ -648,7 +656,7 @@ func (s *Scheduler) handle(m message) {
 			return
 		}
 		at := s.clock
-		if s.heldUp(th) {
+		if h := s.hosts[c.Host]; s.heldUp(th) && (h == nil || !h.pool[c.Conn]) {
 			c.since = th.sinceV
 		} else {
 			at = s.when(th)
@@ -739,7 +747,7 @@ func (s *Scheduler) owner(c *call) *thread {
 	retries := func(th *thread) bool { return th.failed != "" && th.failed == c.Payload }
 	var best *thread
 	for _, th := range s.threads {
-		if !th.running || th.done && th.failed == "" || th == cur || th.open > 0 && !s.opts.Parallel {
+		if !th.running || th.asking != nil || th.done && th.failed == "" || th == cur || th.open > 0 && !s.opts.Parallel {
 			continue
 		}
 		if best == nil || (retries(th) && !retries(best)) ||
@@ -855,6 +863,39 @@ func (s *Scheduler) Opening(started bool) {
 	case s.in <- m:
 	case <-s.over:
 	}
+}
+
+// answer is a statement that the database is done with.
+type answer struct {
+	statement any
+	at        time.Time
+}
+
+// Answered says that the database is done with a statement. It has to be called before the
+// app hears of it, and never waits, because the caller may hold a lock that Resolve needs.
+func (s *Scheduler) Answered(statement any) {
+	s.answersMu.Lock()
+	s.answers = append(s.answers, answer{statement, time.Now()})
+	s.answersMu.Unlock()
+	select {
+	case s.in <- message{answered: true}:
+	default: // it is about to look anyway
+	}
+}
+
+// hearAnswers lets the requests go on whose statements the database is done with. If one
+// had to wait for a lock, that was the database's doing, and the app only starts now.
+func (s *Scheduler) hearAnswers() {
+	s.answersMu.Lock()
+	defer s.answersMu.Unlock()
+	for _, a := range s.answers {
+		for _, th := range s.threads {
+			if th.asking == a.statement {
+				th.asking, th.sinceV, th.sinceR = nil, s.clock, a.at
+			}
+		}
+	}
+	s.answers = nil
 }
 
 // pace is the longest the app has taken to react lately. The first request to a cold app
@@ -1013,6 +1054,9 @@ func (s *Scheduler) finish(c *call) bool {
 		c.th.running = true // also after its reply, because it may try again in the background
 	}
 	c.th.refused = c.answer.Action == Reject429
+	if c.th.asking = nil; c.Conn != "" && c.answer.Action == Respond {
+		c.th.asking = c.Detail
+	}
 	c.reply <- c.answer
 	return true
 }
