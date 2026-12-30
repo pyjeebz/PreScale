@@ -121,8 +121,19 @@ func (b *Body) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// scrubbed returns a copy of f with every secret masked.
+// scrubbed returns a copy of f with every secret masked. What is masked in one place is then
+// masked everywhere: a token from an answer can be in the address of the next call.
 func (f Flow) scrubbed(r *redact.Redactor) Flow {
+	r = r.Learn(func(r *redact.Redactor) { f = f.scrubbedOnce(r) })
+	if name := r.Name(f.Name); name != f.Name {
+		if f.Name = name; CheckName(name) != nil {
+			f.Name = "flow" // nothing else was in it
+		}
+	}
+	return f.scrubbedOnce(r)
+}
+
+func (f Flow) scrubbedOnce(r *redact.Redactor) Flow {
 	var n, total int
 	f.Target.Command, total = r.Args(f.Target.Command)
 	f.Trigger, n = f.Trigger.scrubbed(r)
