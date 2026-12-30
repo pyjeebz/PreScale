@@ -55,6 +55,7 @@ var secretShapes = []shape{
 }
 
 func (p *pass) shapes(s string) string {
+	s = p.knownValues(s)
 	if len(s) < 12 {
 		return s // too short for any of them
 	}
