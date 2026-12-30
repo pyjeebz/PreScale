@@ -8,10 +8,7 @@ const TONE_COLOR: Record<TerminalLine["tone"], string> = {
   primary: "var(--ps-fg)",
   muted: "var(--ps-muted-fg)",
   subtle: "var(--ps-subtle-fg)",
-  warn: "var(--ps-warn)",
-  fault: "var(--ps-fault)",
   blue: "var(--ps-blue)",
-  pass: "var(--ps-pass)",
 };
 
 export function DeterminismSection() {
@@ -135,7 +132,7 @@ export function DeterminismSection() {
                 {line.cursor && (
                   <span
                     className="cursor-block ml-1.5"
-                    style={{ backgroundColor: "var(--ps-pass)" }}
+                    style={{ backgroundColor: "var(--ps-fg)" }}
                   />
                 )}
               </div>
