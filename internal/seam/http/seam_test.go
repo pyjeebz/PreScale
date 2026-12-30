@@ -515,6 +515,11 @@ func TestOnlyReads(t *testing.T) {
 			t.Errorf("%s: %v, want %v", body, got, want)
 		}
 	}
+	for _, body := range []string{"grant_type=client_credentials&client_id=a", `{"grant_type":"refresh_token"}`} {
+		if !onlyReads(live{method: "POST", path: "/oauth/token"}, []byte(body)) {
+			t.Errorf("%s asks for a token", body)
+		}
+	}
 	if onlyReads(live{method: "POST", path: "/search"}, []byte(`{"query":"{ x }"}`)) {
 		t.Error("not every query is GraphQL")
 	}
