@@ -235,7 +235,7 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 	if err := r.reset(ctx); err != nil {
 		return scheduler.Report{}, err
 	}
-	app, err := r.startApp(ctx, b.command, b.flow.Target.Port, b.env, nil)
+	app, err := r.startApp(ctx, b.command, b.flow.Target.Port, b.env, ours, nil)
 	if err != nil {
 		return scheduler.Report{}, err
 	}
@@ -257,7 +257,8 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 		case <-ctx.Done():
 		}
 	}()
-	out := watch(app, ours, cancel)
+	// Asked to stop, an app may finish its requests first, with more such calls.
+	out := watch(app, ours, app.group.kill)
 	trigger := b.flow.Trigger.Request
 	rep, err := s.Run(ctx, operation(trigger), n, func(ctx context.Context, request int) string {
 		return b.send(ctx, copies, request)
