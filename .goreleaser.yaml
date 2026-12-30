@@ -41,6 +41,7 @@ homebrew_casks:
 
 changelog:
   use: git
+  abbrev: 7
   groups:
     - title: New
       regexp: "^feat"
@@ -49,9 +50,13 @@ changelog:
       regexp: "^fix"
       order: 1
   filters:
-    include: ["^feat", "^fix"]
+    exclude:
+      - "^(docs|test|chore|ci|build|refactor|style|perf)"
+      - "^[a-z]+\\((landing|site|playground|action)\\)" # not part of the program
+      - "^first commit"
 
 # Nobody can download a draft until you press Publish on GitHub.
 release:
   draft: true
+  replace_existing_draft: true # or a second try leaves two of them
   prerelease: auto
