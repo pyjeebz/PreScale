@@ -20,7 +20,7 @@ A PreScale run passes, fails or is inconclusive. Scripts and coding agents can r
 
 | Reason | What happened | What to do |
 | --- | --- | --- |
-| `seam_unmatched` | The app made a call that isn't in the recording, or some requests stopped before a call that is | If the change was on purpose, record again. If the app remembers earlier runs, set `target.reset_cmd` |
+| `seam_unmatched` | The app made a call that isn't in the recording, or some requests stopped before a call that is | If the change was on purpose, record again. If the app remembers earlier runs, set `target.reset_cmd`. If the new call can't do harm, such as an error report, add it to `ignore_duplicates` |
 | `early_error` | The app turned the request away before calling anything that matters | For a login, set `target.replay_headers`. If IDs are looked up, set `amplify.vary`. If the app remembers earlier runs, set `target.reset_cmd` |
 | `reply_changed` | With one request and nothing going wrong, the app replied with another kind of status, such as 500 instead of 200 | Check that the app works. If it remembers earlier runs, set `target.reset_cmd`. If the change was on purpose, record again |
 | `fault_not_triggered` | The call that should have failed was never made | Check whether the route changed, or record again |
@@ -43,6 +43,10 @@ A request may leave out such a call for these reasons:
 - The call is in `ignore_duplicates`. Use that only for calls that don't matter, such as log lines.
 
 In a replay, the call that broke the rule also has to be made at least once.
+
+Once a call has failed, an app often makes another one that no recording has, such as an error report or a refund. PreScale answers it with an error and says so in a note, because it can't tell whether that part works. After a timeout it is stricter. The first call may have done its work, so a new call that changes something makes the run inconclusive.
+
+An app can also try again after its own reply. PreScale watches for 5 seconds after such a call went wrong, and a note tells you if nothing came.
 
 ## The JSON result
 
