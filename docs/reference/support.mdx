@@ -38,7 +38,7 @@ A call that gets past PreScale to a service on the same machine doesn't stop the
 
 PreScale has to know which copy of the request made a call. It looks for the copy's own IDs, such as `cart_id`, or for its trace ID. Every copy arrives with a `traceparent` header of its own. If your app has tracing set up, it passes that on to outside calls without any work from you.
 
-Without either, PreScale counts the calls of all copies together. That is enough for most apps. If one request does several things at the same time, such as running two agents side by side, some copies can get the answers of others. The result is then `mixed_up`. To fix that, pass the incoming `traceparent` header on.
+Without either, PreScale counts the calls of all copies together. That is enough for most apps. But if a service refuses some calls in a run, PreScale may not notice that another copy skipped its call. If one request does several things at the same time, such as running two agents side by side, some copies can get the answers of others. The result is then `mixed_up`. To fix that, pass the incoming `traceparent` header on.
 
 ## Known gaps
 
