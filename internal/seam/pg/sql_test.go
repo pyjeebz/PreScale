@@ -23,15 +23,17 @@ func TestOperations(t *testing.T) {
 		`SELECT pg_advisory_xact_lock(5)`:                                            "SELECT pg_advisory_xact_lock",
 		`WITH x AS (SELECT 1) INSERT INTO orders SELECT * FROM x`:                    "INSERT orders",
 		`WITH new AS (INSERT INTO orders VALUES (1) RETURNING id) SELECT * FROM new`: "INSERT orders",
-		`WITH x AS (SELECT id FROM y) SELECT * FROM x`:                               "SELECT x",
-		`BEGIN ISOLATION LEVEL SERIALIZABLE`:                                         "BEGIN",
-		`START TRANSACTION`:                                                          "BEGIN",
-		`END`:                                                                        "COMMIT",
-		`ABORT`:                                                                      "ROLLBACK",
-		`ROLLBACK TO SAVEPOINT s1`:                                                   "ROLLBACK TO",
-		`COPY orders (id) FROM STDIN`:                                                "COPY orders",
-		`CREATE TABLE x (id int)`:                                                    "CREATE",
-		`$1`:                                                                         "?",
+		`WITH new AS (INSERT INTO orders VALUES (1) ON CONFLICT DO NOTHING RETURNING id) SELECT id FROM new UNION ALL SELECT id FROM orders`: "UPSERT orders",
+		`WITH x AS (SELECT 1) INSERT INTO orders SELECT * FROM x ON CONFLICT DO NOTHING`:                                                     "INSERT orders",
+		`WITH x AS (SELECT id FROM y) SELECT * FROM x`:                                                                                       "SELECT x",
+		`BEGIN ISOLATION LEVEL SERIALIZABLE`:                                                                                                 "BEGIN",
+		`START TRANSACTION`:                                                                                                                  "BEGIN",
+		`END`:                                                                                                                                "COMMIT",
+		`ABORT`:                                                                                                                              "ROLLBACK",
+		`ROLLBACK TO SAVEPOINT s1`:                                                                                                           "ROLLBACK TO",
+		`COPY orders (id) FROM STDIN`:                                                                                                        "COPY orders",
+		`CREATE TABLE x (id int)`:                                                                                                            "CREATE",
+		`$1`:                                                                                                                                 "?",
 	} {
 		got := parseSQL(sql)
 		if len(got) != 1 || got[0].operation != want {
@@ -111,4 +113,16 @@ func FuzzParse(f *testing.F) {
 			shapeOf(p, nil)
 		}
 	})
+}
+
+// The app talks to us without TLS, so it can't log in this way.
+func TestLoginOverTLSIsNotOffered(t *testing.T) {
+	offer := message('R', []byte("\x00\x00\x00\x0aSCRAM-SHA-256-PLUS\x00SCRAM-SHA-256\x00\x00"))
+	want := message('R', []byte("\x00\x00\x00\x0aSCRAM-SHA-256\x00\x00"))
+	if got := (&conn{}).note(offer); string(got) != string(want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if ok := message('R', []byte{0, 0, 0, 0}); string((&conn{}).note(ok)) != string(ok) {
+		t.Error("another login message was changed")
+	}
 }
