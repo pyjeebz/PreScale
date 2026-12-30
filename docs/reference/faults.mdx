@@ -15,7 +15,7 @@ prescale amplify --faults timeout
 | Profile | What goes wrong |
 | --- | --- |
 | `load-threshold` | Nothing. This is the default: the pretend services only enforce their [limits](/reference/settings) |
-| `webhook-dup` | The recorded request is delivered twice |
+| `webhook-dup` | The recorded request is delivered twice: first 50 ms apart, then at the same moment |
 | `timeout` | One outside call gets its answer very late. The service did the work |
 | `disconnect` | One outside call loses its connection |
 | `rate-limit` | One kind of outside call always gets a 429 |
@@ -43,6 +43,6 @@ prescale amplify --faults late-orders
 | `type` | `timeout`, `status_429`, `status_500`, `latency`, `disconnect`, `duplicate_webhook` or `db_pause` |
 | `match` | The start of the call that it applies to, such as `POST /v1/orders` or `INSERT orders`. Empty means every call |
 | `call` | Which matching call of each request, counting from 1. 0 means all of them |
-| `delay_ms` | How long, for `timeout`, `latency` and `db_pause` |
+| `delay_ms` | How long, for `timeout`, `latency` and `db_pause`. For `duplicate_webhook`, how much later the second one arrives (50 by default) |
 
 `db_pause` only applies to database statements. If the app makes none, the run is inconclusive.
