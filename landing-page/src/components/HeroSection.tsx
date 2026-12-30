@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
   AGENT_PROMPT,
@@ -21,6 +22,7 @@ interface HeroSectionProps {
 
 export function HeroSection({ isDark, onJumpMcp, onCopy }: HeroSectionProps) {
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const aboveRef = useRef<HTMLAnchorElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeBoundary, setActiveBoundary] = useState<{
@@ -53,20 +55,19 @@ export function HeroSection({ isDark, onJumpMcp, onCopy }: HeroSectionProps) {
       id="top"
       className="relative flex min-h-[calc(100svh-72px)] flex-col justify-between overflow-hidden"
     >
-      <OpticalRayFanCanvas isDark={isDark} gridRef={gridRef} />
+      <OpticalRayFanCanvas isDark={isDark} gridRef={gridRef} aboveRef={aboveRef} />
 
       {/* Center Hero Copy */}
       <div className="relative z-30 mx-auto my-auto max-w-2xl px-4 pb-16 pt-16 text-center sm:pt-24">
-        <a
-          href="#how-it-works"
+        <Link
+          ref={aboveRef}
+          href="/playground"
           className="mb-5 inline-flex items-center gap-1.5 text-sm hover:underline"
           style={{ color: "var(--ps-muted-fg)" }}
         >
-          <span>↳</span>
-          <span>
-            {RELEASED ? "v0.1" : "First release coming soon"} · Single Go binary · MCP-ready for coding agents
-          </span>
-        </a>
+          <span aria-hidden="true">↳</span>
+          <span>{RELEASED ? "" : "First release coming soon. "}Try it in your browser</span>
+        </Link>
 
         <h1 className="font-serif-display hero-reveal mb-5 text-5xl font-normal leading-[1.03] sm:text-[80px]">
           1 request to 1,000.
