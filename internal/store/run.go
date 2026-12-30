@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/pyjeebz/prescale/internal/config"
 	"github.com/pyjeebz/prescale/internal/redact"
@@ -21,8 +22,9 @@ const (
 // Reasons for a result that isn't simply a pass or a failure.
 const (
 	ReasonLimitNotReached   = "limit_not_reached"   // a real pass: no ceiling was hit
-	ReasonSeamUnmatched     = "seam_unmatched"      // the app made a call that wasn't recorded
+	ReasonSeamUnmatched     = "seam_unmatched"      // the app made other calls than those recorded, or fewer
 	ReasonEarlyError        = "early_error"         // the app replied with an error before any call
+	ReasonReplyChanged      = "reply_changed"       // with nothing going wrong, the app replied differently
 	ReasonFaultNotTriggered = "fault_not_triggered" // the fault's call was never made
 	ReasonMachineTooSlow    = "machine_too_slow"    // the app's timeouts fired because of the machine
 )
@@ -58,6 +60,12 @@ type RunConfig struct {
 	Limits              config.Limits  `json:"limits"`
 	Faults              []config.Fault `json:"faults"`
 	IdenticalCopies     bool           `json:"identical_copies"`
+
+	// Rules and FlowRecordedAt aren't used again by a replay, which goes by the rules and
+	// the recording there are now. They are kept so that it can say what has changed since.
+	// Files from before there were such fields don't have them.
+	Rules          config.Invariants `json:"rules,omitzero"`
+	FlowRecordedAt time.Time         `json:"flow_recorded_at,omitzero"`
 }
 
 // Outcome says what caused the result, so that a lucky pass can't look like a fix.
@@ -68,7 +76,10 @@ type Outcome struct {
 	// when an injected fault did, or "none" when it happens all by itself.
 	Trigger string `json:"trigger"`
 	// Reason explains a pass or an inconclusive run. See the Reason constants.
-	Reason       string `json:"reason"`
+	Reason string `json:"reason"`
+	// Detail names what was missing in an inconclusive run, such as the call that was
+	// never made and by how many requests.
+	Detail       string `json:"detail"`
 	SeamReached  bool   `json:"seam_reached"`
 	LimitTripped bool   `json:"limit_tripped"`
 	PeakInFlight int    `json:"peak_in_flight"`
@@ -178,6 +189,7 @@ func (r Run) scrubbed(red *redact.Redactor) Run {
 		events[i] = e
 	}
 	r.Violations, r.Events = violations, events
+	r.Outcome.Detail, _ = red.Text(r.Outcome.Detail)
 	r.Config.Faults = append([]config.Fault{}, r.Config.Faults...)
 	return r
 }
