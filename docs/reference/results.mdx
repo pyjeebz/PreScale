@@ -20,12 +20,29 @@ A PreScale run passes, fails or is inconclusive. Scripts and coding agents can r
 
 | Reason | What happened | What to do |
 | --- | --- | --- |
-| `seam_unmatched` | The app made a call that isn't in the recording, or none that matters. Reading from the database isn't enough | If the change was on purpose, record again. If the app remembers earlier runs, set `target.reset_cmd` |
-| `early_error` | The app turned the request away before calling anything | For a login, set `target.replay_headers`. If IDs are looked up, set `amplify.vary` |
+| `seam_unmatched` | The app made a call that isn't in the recording, or some requests stopped before a call that is | If the change was on purpose, record again. If the app remembers earlier runs, set `target.reset_cmd` |
+| `early_error` | The app turned the request away before calling anything that matters | For a login, set `target.replay_headers`. If IDs are looked up, set `amplify.vary`. If the app remembers earlier runs, set `target.reset_cmd` |
+| `reply_changed` | With one request and nothing going wrong, the app replied with another kind of status, such as 500 instead of 200 | Check that the app works. If it remembers earlier runs, set `target.reset_cmd`. If the change was on purpose, record again |
 | `fault_not_triggered` | The call that should have failed was never made | Check whether the route changed, or record again |
 | `machine_too_slow` | The app gave up on calls that PreScale wasn't holding back | Close other programs and try again. App timeouts under about 200 ms are too short to test |
 
+The result names the call that was never made, and says how many requests left it out.
+
 `limit_not_reached` can come with a pass. The app stayed under every limit. After a fix, that is a real pass.
+
+## What a pass means
+
+Every rule held, and every request got as far as it did in the recording. PreScale looks at the recorded calls that change something: all but GET, HEAD and OPTIONS, and in a database all but reads. If there are none, it looks at the ones that read.
+
+A request may leave out such a call for these reasons:
+
+- One of its own calls got a bad answer, such as a 429 or a timeout, and it stopped because of that.
+- It replied 429 or 503 before it changed anything. Saying "too busy" can be the right thing to do.
+- Another request already did the work, and the copies are identical. A repeated webhook that the app skips is fine too.
+- The call has none of the request's own IDs in it, and another request made it, such as one login for all.
+- The call is in `ignore_duplicates`. Use that only for calls that don't matter, such as log lines.
+
+In a replay, the call that broke the rule also has to be made at least once.
 
 ## The JSON result
 
@@ -39,9 +56,12 @@ A PreScale run passes, fails or is inconclusive. Scripts and coding agents can r
 | `config.breaking_concurrency` | The smallest number of copies that breaks, or 0 |
 | `config.multiplier`, `config.fault_profile`, `config.limits`, `config.faults` | What was asked for |
 | `config.identical_copies` | Whether all copies had the recorded IDs |
+| `config.rules` | The `invariants` that were used |
+| `config.flow_recorded_at` | When the flow was recorded |
 | `outcome.trigger` | `load`, `fault(<type>)`, or `none` when it breaks by itself |
 | `outcome.reason` | Explains an inconclusive run, and some passes |
-| `outcome.seam_reached` | Whether the app made its outside calls |
+| `outcome.detail` | In an inconclusive run, the call that was missing or unknown, and how many requests it was about |
+| `outcome.seam_reached` | Whether the requests got as far as they did in the recording |
 | `outcome.limit_tripped` | Whether a pretend service said "too many" |
 | `outcome.peak_in_flight` | The most calls at once to one service |
 | `outcome.min_failing_concurrency` | Always equal to `config.breaking_concurrency` |
@@ -58,6 +78,8 @@ When there is no result, the object has `status` set to `error`, with `exit_code
 ## How sure a result is
 
 Under load, the smallest number of copies has to break twice before it is reported. If nothing breaks twice, the failure is still reported, with a note. On a machine that is very busy, a pass has to happen twice too.
+
+A replay goes by the recording and the rules that you have now. If either has changed since the seed was found, a note says what changed.
 
 ## Files
 
