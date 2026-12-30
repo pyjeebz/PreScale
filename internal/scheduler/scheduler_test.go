@@ -30,6 +30,9 @@ type shop struct {
 	// late requests give up 11 to 14 ms after orderTimeout, as on a machine that stalls. That
 	// is more than marginMS.
 	late bool
+	// heldUp is a request that hears of its timeouts 20 ms late, as when the machine stops one
+	// thread for a moment and not the others.
+	heldUp int
 }
 
 func (a shop) call(ctx context.Context, op string) Answer {
@@ -39,7 +42,7 @@ func (a shop) call(ctx context.Context, op string) Answer {
 	})
 }
 
-func (a shop) checkout(ctx context.Context, _ int) string {
+func (a shop) checkout(ctx context.Context, request int) string {
 	ans := Answer{}
 	if !a.free {
 		ans = a.call(ctx, "POST /charges")
@@ -62,6 +65,9 @@ func (a shop) checkout(ctx context.Context, _ int) string {
 			timeout := a.orderTimeout
 			if a.late {
 				timeout += 11*time.Millisecond + rand.N(3*time.Millisecond)
+			}
+			if request == a.heldUp {
+				timeout += 20 * time.Millisecond
 			}
 			attempt, cancel = context.WithTimeout(ctx, timeout)
 		}
@@ -208,6 +214,58 @@ func TestGivingUpTogether(t *testing.T) {
 		if got := run(t, opts, app, 6); !reflect.DeepEqual(got, want) {
 			t.Errorf("run %d differs:\n%s", i+2, diff(want.Events, got.Events))
 		}
+	}
+}
+
+// When one of them is heard of too late, the others have gone ahead. That can't be undone, but
+// the run has to say so, or it would be taken for what the seed does.
+func TestWrongOrderIsNoticed(t *testing.T) {
+	timeout := []config.Fault{{Type: "timeout", Match: "POST /orders", Call: 1}}
+	for _, tt := range []struct {
+		name string
+		opts Options
+		app  shop
+		n    int
+		late []int // requests to hold up, one in each run
+	}{
+		{"all at the same moment", Options{Seed: 4819, Limits: config.Limits{SlowAbove: 2, SlowStepMS: 100}}, shop{free: true}, 6, []int{5, 2, 3}},
+		{"a few ms apart", Options{Seed: 4819, Limits: limits(), Faults: timeout}, shop{}, 8, []int{2, 4, 6}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			once := func(heldUp int) (Report, bool) {
+				a := tt.app
+				a.orderTimeout, a.heldUp, a.s = 250*time.Millisecond, heldUp, New(tt.opts)
+				rep, err := a.s.Run(t.Context(), "POST /checkout", tt.n, a.checkout)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rep, a.s.wrong
+			}
+			want, wrong := once(0)
+			for range 5 {
+				if !wrong && !want.Starved && want.Disturbed == 0 {
+					break
+				}
+				want, wrong = once(0)
+			}
+			if wrong {
+				t.Error("it says that the order is wrong when nothing was late")
+			}
+			changed := 0
+			for _, r := range tt.late {
+				got, _ := once(r)
+				if reflect.DeepEqual(got.Events, want.Events) {
+					continue
+				}
+				if changed++; !got.Starved && got.Disturbed == 0 {
+					t.Errorf("req_%d gave up late and changed the order, and the run doesn't say so:\n%s", r, diff(want.Events, got.Events))
+				}
+			}
+			if changed == 0 {
+				t.Error("being late never changed the order, so this tested nothing")
+			}
+		})
 	}
 }
 
