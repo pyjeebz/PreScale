@@ -16,6 +16,8 @@ Go apps also never use a proxy for `localhost`. For a service on your own machin
 
 The run stops, because copies of that call would be real. Make that client use the proxy settings, as above, or switch the call off in test mode.
 
+PreScale watches everything that your start command runs, not only the app itself. If a build tool made the connection to download something, run that step first, and give PreScale a command that only starts the app.
+
 If the address is a database, point the app at a local test database.
 
 ## The result is inconclusive
