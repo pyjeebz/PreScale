@@ -146,7 +146,7 @@ type Report struct {
 	// and not because of the schedule. A run where this happened can't be trusted.
 	Disturbed int
 	// Starved says that the machine was too busy to be sure of the order. One pass isn't
-	// enough then. See pulse.
+	// enough then. See pulse and when.
 	Starved bool
 }
 
@@ -157,6 +157,8 @@ type Scheduler struct {
 	over    chan struct{}
 	queue   eventQueue
 	clock   int64
+	letIn   int64 // the virtual time of the last call that was let in
+	wrong   bool  // something was heard of too late to be put in order; see when
 	threads []*thread
 	current *thread         // the thread that was last given something
 	waiting bool            // settle is waiting for current to react
@@ -298,7 +300,7 @@ func (s *Scheduler) Do(ctx context.Context, c Call) Answer {
 func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(ctx context.Context, request int) string) (rep Report, err error) {
 	defer close(s.over)
 	p := startPulse()
-	defer func() { rep.Starved = p.end() }()
+	defer func() { rep.Starved = p.end() || s.wrong }()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -335,6 +337,7 @@ func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(
 			s.start(ctx, ev.th, operation, send)
 			gave = true
 		case kindArrive:
+			s.letIn = s.clock
 			s.admit(ev.call)
 		case kindFinish:
 			gave = s.finish(ev.call)
@@ -608,11 +611,11 @@ func (s *Scheduler) handle(m message) {
 	default:
 		c := m.call
 		th := s.owner(c)
-		at := s.when(th)
+		at := s.clock
 		if s.heldUp(th) {
-			at = s.clock
 			c.since = th.sinceV
 		} else {
+			at = s.when(th)
 			c.since = at
 		}
 		c.th = th
@@ -664,7 +667,12 @@ func (s *Scheduler) when(th *thread) int64 {
 		// The app's timer can start just before we look at the clock, so a 250 ms wait
 		// can seem to take 249.
 		if slept := time.Since(th.sinceR).Milliseconds() + marginMS; slept >= th.slack() {
-			at = max(at, th.sinceV+slept/gridMS*gridMS)
+			own := th.sinceV + slept/gridMS*gridMS
+			// next waits only marginMS for a request to give up. One thread that is held up for
+			// longer is enough to miss it, and pulse, on another thread, sees nothing. So check
+			// whether something went ahead that should have come after this.
+			s.wrong = s.wrong || own < s.clock || own == s.letIn
+			at = max(at, own)
 		}
 	}
 	return at
