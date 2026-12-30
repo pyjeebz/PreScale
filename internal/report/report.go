@@ -80,6 +80,8 @@ func Advice(run store.Run, replay bool) string {
 		return cmp.Or(detail, "The app made a call that wasn't recorded, or none at all.") + " Don't treat this as fixed. If the app's calls changed on purpose, record the flow again."
 	case store.ReasonEarlyError:
 		return cmp.Or(detail, "The app turned the request away before calling anything.") + " Don't treat this as fixed. If the route needs a login, set target.replay_headers. If it checks IDs, set amplify.vary. If it remembers earlier runs, set target.reset_cmd."
+	case store.ReasonMixedUp:
+		return strings.TrimSpace(detail + " PreScale can't tell whose calls are whose, so this says nothing about the app. Pass the incoming traceparent header on to outside calls, as tracing libraries do.")
 	case store.ReasonFaultNotTriggered:
 		return strings.TrimSpace(detail + " The call that should have failed was never made. Don't treat this as fixed. Check whether the route changed, or record the flow again.")
 	case store.ReasonReplyChanged:
