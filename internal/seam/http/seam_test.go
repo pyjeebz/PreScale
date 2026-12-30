@@ -1,6 +1,7 @@
 package httpseam
 
 import (
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -429,29 +430,93 @@ func TestMatching(t *testing.T) {
 	}
 }
 
-// Every try of one call must have the same shape, whatever its ID looks like.
+// Every try of one call must come out the same, whatever its ID looks like.
 func TestShapeOfNewIDs(t *testing.T) {
 	red := redact.New()
+	ids := []string{"k3j9x0a1bz", "a-b_c-d_e-f_g-h_i-j_k", "ABCDEFGH", "qwertyuiop", "q/8+Zk", "Zm9v/YmFy+g", "a1b2c3d4", "12345678", "0b8f7c52-91c4-4c0e-8f39-4a3b2c1d0e9f", "x"}
+	for _, recorded := range []string{"V1StGXR8_Z5jdHi6B-myT", "9f3a1c2e", "lettersonly"} {
+		s, at := stubsFor(t, red, `{"amount":1800,"reference":"`+recorded+`","to":"seller"}`, `{"amount":200,"reference":"`+recorded+`","to":"platform"}`)
+		want := ""
+		for _, id := range ids {
+			shapeOf, like := s.settle(at(fmt.Sprintf(`{"amount":1800,"reference":%q,"to":"seller"}`, id)))
+			if got := cmp.Or(like, shapeOf); got != s.all[0].shape {
+				t.Errorf("%q for %q isn't seen as the recorded call", id, recorded)
+			}
+			if want = cmp.Or(want, shapeOf+like); shapeOf+like != want {
+				t.Errorf("%q for %q has a shape of its own", id, recorded)
+			}
+		}
+	}
+	s, at := stubsFor(t, red, `{"amount":1800,"to":"seller","retry":false}`)
+	if got, _ := s.settle(at(`{"amount":25,"to":"seller","retry":true}`)); got != s.all[0].shape {
+		t.Error("only a number and a flag differ, but it isn't seen as the recorded call")
+	}
+	for _, other := range []string{`{"amount":1800}`, `{"amount":1800,"to":"seller","retry":false,"refund":true}`} {
+		if got, like := s.settle(at(other)); got == s.all[0].shape || like != "" {
+			t.Errorf("%s is seen as the recorded call", other)
+		}
+	}
+}
+
+func stubsFor(t *testing.T, red *redact.Redactor, bodies ...string) (*stubs, func(body string) live) {
+	t.Helper()
 	u, _ := url.Parse("http://bank/v1/charges")
-	at := func(body string) live { return describe(red, "POST", u, nil, []byte(body)) }
-	s, err := newStubs(red, []store.Call{{Exchange: store.Exchange{Request: store.Request{Method: "POST", URL: u.String(), Body: store.Body(`{"amount":1800,"reference":"V1StGXR8_Z5jdHi6B-myT"}`)}}}})
+	var calls []store.Call
+	for _, b := range bodies {
+		calls = append(calls, store.Call{Exchange: store.Exchange{Request: store.Request{Method: "POST", URL: u.String(), Body: store.Body(b)}}})
+	}
+	s, err := newStubs(red, calls)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorded := s.settledShape(at(`{"amount":25,"reference":"V1StGXR8_Z5jdHi6B-myT"}`))
-	if recorded != s.all[0].shape {
-		t.Error("only a number differs, but the shape isn't the recorded one")
-	}
-	want := s.settledShape(at(`{"amount":1800,"reference":"qwertyuiop"}`))
-	for _, id := range []string{"k3j9x0a1bz", "a-b_c-d_e-f_g-h_i-j_k", "ABCDEFGH", "q/8+Zk==", "Zm9v/YmFy+g=", "0b8f7c52-91c4-4c0e-8f39-4a3b2c1d0e9f", "x"} {
-		if got := s.settledShape(at(fmt.Sprintf(`{"amount":1800,"reference":%q}`, id))); got != want {
-			t.Errorf("%q has a shape of its own", id)
+	return s, func(body string) live { return describe(red, "POST", u, nil, []byte(body)) }
+}
+
+func TestSamePlace(t *testing.T) {
+	for _, tt := range []struct {
+		recorded, live string
+		want           bool
+	}{
+		{"/v1/charges", "/v1/charges", true},
+		{"/v1/charges/12", "/v1/charges/abcdef", true}, // an ID doesn't need to have a digit
+		{"/bucket/9f3a.txt", "/bucket/b17c.txt", true},
+		{"/v1/charges", "/v2/charges", false},
+		{"/v1/charges/12", "/v1/charges/", false},
+		{"/v1/charges/12", "/v1/charges/12/refund", false},
+		{"/v1/users", "/v1/orders", false},
+	} {
+		if got := samePlace(tt.recorded, tt.live); got != tt.want {
+			t.Errorf("%s for %s: %v, want %v", tt.live, tt.recorded, got, tt.want)
 		}
 	}
-	for _, other := range []string{`{"amount":1800}`, `{"amount":1800,"reference":"qwertyuiop","refund":true}`, `{"reference":"qwertyuiop","amount":1800}`} {
-		if got := s.settledShape(at(other)); got == want || got == recorded {
-			t.Errorf("%s has the same shape as another call", other)
+}
+
+func TestIdempotencyKey(t *testing.T) {
+	for _, tt := range []struct{ name, value, body, want string }{
+		{"Idempotency-Key", "a", "", "a"},
+		{"PayPal-Request-Id", "b", "", "b"},
+		{"X-Other", "x", `{"idempotency_key":"c","amount":1}`, "c"},
+		{"X-Other", "x", `{"idempotencyKey":"d"}`, "d"},
+		{"X-Other", "x", `{"order":{"idempotency_key":"inside"}}`, ""},
+		{"X-Other", "x", `[1]`, ""},
+	} {
+		if got := idempotencyKey(http.Header{http.CanonicalHeaderKey(tt.name): {tt.value}}, []byte(tt.body)); got != tt.want {
+			t.Errorf("%s %s: %q, want %q", tt.name, tt.body, got, tt.want)
 		}
+	}
+}
+
+func TestOnlyReads(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"query":"query Stock($h: String!) { stock }"}`: true, `{"query":"{ stock }"}`: true,
+		`{"query":"mutation Order { orderCreate }"}`: false, `{"query":"query A { a } mutation B { b }"}`: false, `{"id":"persisted"}`: false,
+	} {
+		if got := onlyReads(live{method: "POST", path: "/api/graphql"}, []byte(body)); got != want {
+			t.Errorf("%s: %v, want %v", body, got, want)
+		}
+	}
+	if onlyReads(live{method: "POST", path: "/search"}, []byte(`{"query":"{ x }"}`)) {
+		t.Error("not every query is GraphQL")
 	}
 }
 
