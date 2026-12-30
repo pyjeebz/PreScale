@@ -39,13 +39,19 @@ type bench struct {
 
 	database *pgseam.Proxy // nil if the app has none
 	shapes   func(shape string) (ms int64, times int)
-	// deep is true if the recording has a call that matters; see matters. Then a run only
-	// counts if it made one too.
-	deep bool
+	// deep is true if the recording has a call that matters; see matters.
+	deep   bool
+	goals  []goal         // the calls that every request has to make again
+	usual  map[string]int // how often each recorded call was made, by route
+	resets bool           // something makes the app forget its earlier runs
 }
 
 func (r *Runner) newBench(flow store.Flow) (b *bench, err error) {
-	b = &bench{flow: flow}
+	b = &bench{flow: flow, goals: goals(flow, r.Config.Invariants.IgnoreDuplicates), usual: map[string]int{}, resets: r.Config.Target.ResetCmd != ""}
+	for _, c := range flow.Calls {
+		_, route := routeOf(c)
+		b.usual[route]++
+	}
 	defer func() {
 		if err != nil {
 			b.close()
@@ -162,7 +168,11 @@ type plan struct {
 	limits    config.Limits
 	faults    []config.Fault
 	identical bool // send every copy with the recorded IDs
-	starved   bool // a replay of a run with pool starvation
+	each      bool // identical or not, every copy has to make its calls
+
+	// For a replay: what broke when the seed was saved, and whether that was a starved pool.
+	broke   []store.Violation
+	starved bool
 }
 
 // with describes a run of the plan, such as "1 copy, timeout POST /v1/orders".
@@ -180,6 +190,7 @@ type level struct {
 	copies int
 	status store.Status
 	reason string
+	detail string // what was missing in an inconclusive run
 	report scheduler.Report
 	found  detector.Result
 	once   bool // it broke, but not a second time
@@ -241,7 +252,11 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 	}
 	defer app.stop()
 
-	s := scheduler.New(scheduler.Options{Seed: p.seed, Limits: p.limits, Faults: p.faults, Parallel: b.flow.Parallel})
+	opts := scheduler.Options{Seed: p.seed, Limits: p.limits, Faults: p.faults, Parallel: b.flow.Parallel}
+	if t := b.flow.Trigger; slices.ContainsFunc(b.flow.Calls, func(c store.Call) bool { return c.OffsetMS > t.DurationMS }) {
+		opts.Linger = 400 * time.Millisecond // the recorder waited 300 ms for calls after the reply
+	}
+	s := scheduler.New(opts)
 	if err := b.player.Use(s, copies); err != nil {
 		return scheduler.Report{}, err
 	}
@@ -324,7 +339,9 @@ func (b *bench) send(ctx context.Context, copies *httpseam.Copies, request int) 
 // judge decides between pass, fail and inconclusive. A run only passes when it reached
 // the code under test and nothing kept it from being a fair test.
 func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
-	rep.SeamReached = b.reached(rep)
+	visits := b.visits(rep)
+	missed := cmp.Or(b.missed(p, rep, visits), r.notCalled(p.broke, rep))
+	rep.SeamReached = rep.SeamReached && missed == ""
 	l := level{plan: p, copies: n, report: rep}
 	deliveries := 1
 	if slices.ContainsFunc(p.faults, func(f config.Fault) bool { return f.Type == "duplicate_webhook" }) {
@@ -338,59 +355,35 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 	}
 	l.found = detector.Check(detector.Input{Recorded: b.recorded, Live: live, Deliveries: deliveries, Rules: r.Config.Invariants, WasStarved: p.starved})
 
-	inconclusive := func(reason string) level {
-		l.status, l.reason, l.found.Violations = store.StatusInconclusive, reason, nil
+	inconclusive := func(reason, detail string) level {
+		detail, _ = r.Redactor.Text(detail)
+		l.status, l.reason, l.detail, l.found.Violations = store.StatusInconclusive, reason, detail, nil
 		return l
 	}
+	away := b.turnedAway(visits)
 	switch {
 	case rep.Disturbed > 0:
-		return inconclusive(store.ReasonMachineTooSlow)
+		return inconclusive(store.ReasonMachineTooSlow, "")
 	case len(l.found.Violations) > 0:
 		l.status = store.StatusFail
 		return l
-	case b.turnedAway(rep):
-		return inconclusive(store.ReasonEarlyError)
-	case rep.Unmatched > 0 || !rep.SeamReached:
-		return inconclusive(store.ReasonSeamUnmatched)
+	case away != "":
+		return inconclusive(store.ReasonEarlyError, away)
+	case rep.Unmatched > 0:
+		return inconclusive(store.ReasonSeamUnmatched, unknown(rep, visits))
 	case len(p.faults) > 0 && rep.FaultsFired == 0:
-		return inconclusive(store.ReasonFaultNotTriggered)
+		return inconclusive(store.ReasonFaultNotTriggered, missed)
+	case !rep.SeamReached:
+		return inconclusive(store.ReasonSeamUnmatched, missed)
+	}
+	if other := b.allReplied(visits); other != "" {
+		return inconclusive(store.ReasonReplyChanged, other)
 	}
 	l.status = store.StatusPass
 	if len(p.faults) == 0 && !rep.LimitTripped {
 		l.reason = store.ReasonLimitNotReached
 	}
 	return l
-}
-
-// reached reports whether the app got to the calls that were recorded.
-func (b *bench) reached(rep scheduler.Report) bool {
-	if !b.deep {
-		return rep.SeamReached
-	}
-	return slices.ContainsFunc(rep.Events, func(e store.Event) bool {
-		if e.Direction != "outbound" || e.Status == "unmatched" || !matters(e.Seam, e.Operation) {
-			return false
-		}
-		// Any statement can run, so only one that was recorded counts.
-		return e.Seam != pgseam.Seam || slices.ContainsFunc(b.recorded, func(c detector.Call) bool { return c.Operation == e.Operation })
-	})
-}
-
-// turnedAway reports whether some request got an error before the app made any call that
-// matters, such as a 401. Saying "too busy" is different: that can be the right thing to do.
-func (b *bench) turnedAway(rep scheduler.Report) bool {
-	called := map[string]bool{}
-	for _, e := range rep.Events {
-		called[e.LogicalRequestID] = called[e.LogicalRequestID] || e.Direction == "outbound" && (!b.deep || matters(e.Seam, e.Operation))
-	}
-	normal := strconv.Itoa(b.flow.Trigger.Response.Status)
-	for _, e := range rep.Events {
-		busy := e.Status == "429" || e.Status == "503"
-		if e.Direction == "inbound" && !called[e.LogicalRequestID] && e.Status != normal && !busy {
-			return true
-		}
-	}
-	return false
 }
 
 // patienceNote points out a call the app never gave up on.
@@ -456,9 +449,10 @@ func (r *Runner) report(flow store.Flow, l level, seed int64, most int, profile 
 		Config: store.RunConfig{
 			Multiplier: most, FaultProfile: profile,
 			Limits: l.plan.limits, Faults: l.plan.faults, IdenticalCopies: l.plan.identical,
+			Rules: r.Config.Invariants, FlowRecordedAt: flow.RecordedAt,
 		},
 		Outcome: store.Outcome{
-			Reason: l.reason, SeamReached: l.report.SeamReached,
+			Reason: l.reason, Detail: l.detail, SeamReached: l.report.SeamReached,
 			LimitTripped: l.report.LimitTripped, PeakInFlight: l.report.PeakInFlight,
 		},
 		DurationMS: took.Milliseconds(),
