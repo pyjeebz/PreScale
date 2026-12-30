@@ -173,3 +173,24 @@ func writeFlow(t *testing.T, path string, f store.Flow) {
 		t.Fatal(err)
 	}
 }
+
+func TestClientThatLeavesTooSoon(t *testing.T) {
+	r, flow := setup(t, "plain", nil)
+	r.Config.Seams.HTTPProxyPort = testport.Pick(t)
+	r.Progress = func(format string, _ ...any) {
+		if strings.HasPrefix(format, "now send") {
+			go func() {
+				client := http.Client{Timeout: 200 * time.Millisecond}
+				_, _ = client.Post(fmt.Sprintf("http://127.0.0.1:%d/slow", r.Config.Seams.HTTPProxyPort), "", nil)
+			}()
+		}
+	}
+	_, err := r.Record(t.Context(), RecordOptions{Command: flow.Target.Command, Port: flow.Target.Port})
+	if err == nil || !strings.Contains(err.Error(), "left before the app replied") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func init() {
+	http.HandleFunc("POST /slow", func(http.ResponseWriter, *http.Request) { time.Sleep(time.Second) })
+}
