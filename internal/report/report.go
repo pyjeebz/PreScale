@@ -5,6 +5,7 @@ package report
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pyjeebz/prescale/internal/runner"
@@ -75,11 +76,17 @@ func Advice(run store.Run, replay bool) string {
 		if replay {
 			return "This is a real pass: every request reached the services, and the app stayed under their limits."
 		}
-		return "No limit was reached, so this only shows the app is fine up to here. Try a larger --at, or --faults timeout."
+		other := "timeout"
+		if !slices.ContainsFunc(run.Events, func(e store.Event) bool { return e.Direction == "outbound" && e.Seam != "pg" }) && len(run.Events) > 0 {
+			other = "webhook-dup" // the others are only for calls to services
+		}
+		return "No limit was reached, so this only shows the app is fine up to here. Try a larger --at, or --faults " + other + "."
 	case store.ReasonSeamUnmatched:
 		return cmp.Or(detail, "The app made a call that wasn't recorded, or none at all.") + " Don't treat this as fixed. If the app's calls changed on purpose, record the flow again."
 	case store.ReasonEarlyError:
 		return cmp.Or(detail, "The app turned the request away before calling anything.") + " Don't treat this as fixed. If the route needs a login, set target.replay_headers. If it checks IDs, set amplify.vary. If it remembers earlier runs, set target.reset_cmd."
+	case store.ReasonEndless:
+		return detail + " No rule was broken by then, but this isn't a pass. Give the app a limit for how often it tries."
 	case store.ReasonMixedUp:
 		return strings.TrimSpace(detail + " PreScale can't tell whose calls are whose, so this says nothing about the app. Pass the incoming traceparent header on to outside calls, as tracing libraries do.")
 	case store.ReasonFaultNotTriggered:
@@ -87,7 +94,7 @@ func Advice(run store.Run, replay bool) string {
 	case store.ReasonReplyChanged:
 		return strings.TrimSpace(detail + " Don't treat this as fixed. Check that the app works, and that it forgets earlier runs (target.reset_cmd). If the reply changed on purpose, record the flow again.")
 	case store.ReasonMachineTooSlow:
-		return "The app gave up on calls that weren't held back. This machine is too busy, or the app's timeout is under about 200 ms."
+		return "The app gave up on calls that PreScale wasn't holding back. This machine is too busy, or the app's timeout is too short for so many copies." + strings.TrimRight(" "+detail, " ")
 	}
 	if run.Status == store.StatusPass && replay {
 		return "The same trouble happened again, and every rule held."
