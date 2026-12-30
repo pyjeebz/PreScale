@@ -28,13 +28,14 @@ var changing = regexp.MustCompile(`[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F
 
 func describe(red *redact.Redactor, method string, u *url.URL, h http.Header, body []byte) live {
 	// Recorded calls had their secrets masked, so mask this one before comparing.
-	query, _ := red.Text(u.RawQuery)
+	address, _ := red.URL(u.EscapedPath() + "?" + u.RawQuery)
+	path, query, _ := strings.Cut(address, "?")
 	masked, _ := red.Body(h.Get("Content-Type"), body)
 	content := query + "\x00" + string(masked)
 	return live{
-		method, u.Host, u.EscapedPath(),
-		hash(method, u.Host, u.EscapedPath(), content),
-		hash(method, u.Host, shape(u.EscapedPath()), changing.ReplaceAllString(content, "#")),
+		method, u.Host, path,
+		hash(method, u.Host, path, content),
+		hash(method, u.Host, shape(path), changing.ReplaceAllString(content, "#")),
 		content,
 	}
 }
