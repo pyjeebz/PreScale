@@ -85,7 +85,7 @@ a,
 .font-serif-display {
   font-family: var(--font-newsreader), "Iowan Old Style", Georgia, serif;
   letter-spacing: -0.024em;
-  text-wrap: pretty;
+  text-wrap-style: pretty; /* text-wrap would undo whitespace-nowrap */
 }
 
 .font-serif-sm {
@@ -126,6 +126,154 @@ a,
   }
   .hover-dim:hover {
     opacity: 0.88;
+  }
+}
+
+/* The header: the page fades out under it, and links are told apart by an underline. */
+.nav-fade {
+  background: linear-gradient(var(--ps-bg) 45%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  mask-image: linear-gradient(black 60%, transparent);
+  -webkit-mask-image: linear-gradient(black 60%, transparent);
+}
+
+.nav-link {
+  text-decoration: underline transparent;
+  text-underline-offset: 6px;
+  text-decoration-thickness: 1px;
+  transition: text-decoration-color 160ms ease;
+}
+
+.nav-link[aria-current="page"] {
+  text-decoration-color: currentColor;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nav-link:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+.menu-enter {
+  animation: menuIn 180ms var(--ease-out) both;
+}
+
+@keyframes menuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* The playground */
+.code-chip,
+.code-chip-example {
+  border-radius: 4px;
+  padding: 2px 5px;
+  margin: 0 -1px;
+  color: var(--ps-blue);
+  background-color: color-mix(in srgb, var(--ps-blue) 13%, transparent);
+  text-decoration: underline dotted color-mix(in srgb, currentColor 60%, transparent);
+  text-underline-offset: 4px;
+  transition: background-color 160ms ease;
+}
+
+button.code-chip {
+  padding-block: 1px;
+  line-height: 1.5;
+  animation: chipIn 220ms var(--ease-out) both;
+}
+
+.code-chip[data-changed="true"] {
+  color: var(--ps-pass);
+  background-color: color-mix(in srgb, var(--ps-pass) 13%, transparent);
+}
+
+.code-chip:focus-visible,
+.shop-tab:focus-visible {
+  outline: 2px solid var(--ps-blue);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .code-chip:hover {
+    background-color: color-mix(in srgb, currentColor 24%, transparent);
+  }
+}
+
+.shop-tab::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px 0;
+  height: 2px;
+  background-color: var(--ps-fg);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 220ms var(--ease-out);
+}
+
+.shop-tab[aria-pressed="true"]::after {
+  transform: scaleX(1);
+}
+
+.step-in {
+  animation: stepIn 180ms var(--ease-out) both;
+}
+
+.trace-play {
+  animation: tracePlay 1100ms linear both;
+}
+
+.trace-head {
+  background-color: var(--ps-fg);
+  animation: traceHead 1100ms linear both;
+}
+
+.verdict-in {
+  animation: verdictIn 260ms var(--ease-out) 1050ms both;
+}
+
+@keyframes chipIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+@keyframes stepIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes tracePlay {
+  from {
+    clip-path: inset(-10px 100% -10px 0);
+  }
+  to {
+    clip-path: inset(-10px -40px -10px 0);
+  }
+}
+
+@keyframes traceHead {
+  from {
+    left: 0;
+    opacity: 0.7;
+  }
+  92% {
+    opacity: 0.7;
+  }
+  to {
+    left: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes verdictIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
 }
 
@@ -199,10 +347,18 @@ a,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .trace-head {
+    display: none;
+  }
   html {
     scroll-behavior: auto;
   }
   .hero-reveal,
+  .menu-enter,
+  button.code-chip,
+  .step-in,
+  .trace-play,
+  .verdict-in,
   .popover-enter,
   .popover-enter-up {
     animation: none;
