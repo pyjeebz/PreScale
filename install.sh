@@ -83,7 +83,7 @@ main() {
   got  $got"
 
   tar -xzf "$tmp/$file" -C "$tmp" prescale || fail "$file doesn't hold the prescale program. Nothing was installed"
-  "$tmp/prescale" version >/dev/null || fail "the downloaded program doesn't run on this machine. Nothing was installed"
+  "$tmp/prescale" version >/dev/null || fail "the downloaded program doesn't run. Either it isn't for this machine, or programs in $tmp aren't allowed to run; then set TMPDIR to another folder. Nothing was installed"
 
   # Swap the program in one step. A coding agent may be running the old one.
   mkdir -p "$dir" || fail "couldn't make the folder $dir"
