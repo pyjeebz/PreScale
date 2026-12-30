@@ -1,0 +1,39 @@
+/*
+ * Code has no colours of its own: plain text, and grey for comments. Every token is set,
+ * because Mintlify gives the others a colour.
+ */
+:root {
+  --mint-foreground: #252525;
+  --mint-background: #f8f8f8;
+  --mint-token-comment: #707070;
+  --mint-token-constant: var(--mint-foreground);
+  --mint-token-string: var(--mint-foreground);
+  --mint-token-keyword: var(--mint-foreground);
+  --mint-token-parameter: var(--mint-foreground);
+  --mint-token-function: var(--mint-foreground);
+  --mint-token-string-expression: var(--mint-foreground);
+  --mint-token-punctuation: var(--mint-foreground);
+  --mint-token-link: var(--mint-foreground);
+}
+
+:root.dark {
+  --mint-foreground: #fbfbfb;
+  --mint-background: #313131;
+  --mint-token-comment: #b8b8b8;
+}
+
+/* Notes and warnings are told apart by their icon and their words. */
+:root .callout[data-callout-type] {
+  background-color: #f8f8f8;
+  border-color: #e9e9e9;
+}
+
+:root.dark .callout[data-callout-type] {
+  background-color: #313131;
+  border-color: rgb(255 255 255 / 0.1);
+}
+
+:root .callout[data-callout-type] svg,
+:root .callout[data-callout-type] [data-component-part="callout-content"] {
+  color: var(--mint-foreground);
+}
