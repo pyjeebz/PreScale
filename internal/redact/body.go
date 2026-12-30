@@ -128,6 +128,7 @@ func (r *Redactor) multipart(contentType string, body []byte) (out []byte, total
 		if blank == nil {
 			continue
 		}
+		p := &pass{r: r}
 		head, content := part[:blank[1]], part[blank[1]:]
 		content = bytes.TrimSuffix(bytes.TrimSuffix(content, []byte("\n")), []byte("\r"))
 		ending := part[len(head)+len(content):]
@@ -138,15 +139,17 @@ func (r *Redactor) multipart(contentType string, body []byte) (out []byte, total
 		if m := partType.FindSubmatch(head); m != nil {
 			kind = string(m[1])
 		}
-		var n int
-		if p := (&pass{r: r}); p.secret(name, string(content)) {
-			content, n = []byte(p.hide(string(content))), p.n
+		head = []byte(p.knownValues(string(head))) // a file can be named after a token
+		if p.secret(name, string(content)) {
+			content = []byte(p.hide(string(content)))
 		} else {
+			var n int
 			content, n = r.body(kind, content)
+			p.n += n
 		}
-		if n > 0 {
+		if p.n > 0 {
 			parts[i] = slices.Concat(head, content, ending)
-			total += n
+			total += p.n
 		}
 	}
 	if total == 0 {
@@ -212,10 +215,12 @@ func (r *Redactor) form(body []byte) ([]byte, int) {
 			total += n
 		}
 	}
-	if total == 0 {
+	p := &pass{r: r}
+	out := p.knownValues(strings.Join(pairs, "&")) // in a name, or in a body that is no form at all
+	if total += p.n; total == 0 {
 		return body, 0
 	}
-	return []byte(strings.Join(pairs, "&")), total
+	return []byte(out), total
 }
 
 func looksLikeJSON(s string) bool {
@@ -243,6 +248,9 @@ func (r *Redactor) json(body []byte) (out []byte, n int, ok bool) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	w := &jsonWriter{pass: pass{r: r}, dec: dec}
+	if bytes.Contains(body, []byte("alue")) || bytes.Contains(body, []byte("ALUE")) { // reading it twice takes long
+		w.called = r.called(body)
+	}
 	if err := w.value("", open); err != nil {
 		return nil, 0, false
 	}
@@ -252,15 +260,56 @@ func (r *Redactor) json(body []byte) (out []byte, n int, ok bool) {
 	return w.out.Bytes(), w.n, true
 }
 
+// called says for each object in body what its "value" is, as in {"value": "x", "name":
+// "password"}. The name can come last, so this has to be known before anything is written.
+// The objects are in the order in which they begin.
+func (r *Redactor) called(body []byte) []secrecy {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var out []secrecy
+	var walk func(key string, parent int)
+	walk = func(key string, parent int) {
+		tok, _ := dec.Token() // the document is valid
+		switch t := tok.(type) {
+		case json.Delim:
+			this := len(out)
+			if t == '{' {
+				out = append(out, open)
+			}
+			for dec.More() {
+				key := ""
+				if t == '{' {
+					tok, _ := dec.Token()
+					key, _ = tok.(string)
+				}
+				walk(key, this)
+			}
+			_, _ = dec.Token() // the closing bracket
+		case string:
+			if roleOf(key) != nameField {
+				return
+			}
+			// Of two names, the stricter one counts, whichever comes first.
+			if s := r.secrecy(t, false); s != open && (out[parent] == open || s < out[parent]) {
+				out[parent] = s
+			}
+		}
+	}
+	walk("", 0)
+	return out
+}
+
 type jsonWriter struct {
 	pass
-	dec  *json.Decoder
-	out  bytes.Buffer
-	last string // the last text that was read
+	dec    *json.Decoder
+	out    bytes.Buffer
+	called []secrecy // for the objects that are still to come
 }
 
 // value copies the next value, which is stored under name. s says what to mask in it.
+// Empty texts, booleans and null reveal nothing and stay, so an app still sees "no token".
 func (w *jsonWriter) value(name string, s secrecy) error {
+	from := w.out.Len()
 	tok, err := w.dec.Token()
 	if err != nil {
 		return err
@@ -268,27 +317,40 @@ func (w *jsonWriter) value(name string, s secrecy) error {
 	switch t := tok.(type) {
 	case json.Delim:
 		if t == '{' {
-			return w.object(name, s == list)
+			err = w.object(name, s)
+		} else {
+			err = w.array(name, s)
 		}
-		return w.array(name, s)
+		if w.r.whole && s == secret && w.out.Len()-from > len("{}") {
+			w.out.Truncate(from)
+			w.n++
+			return w.write(Mask)
+		}
+		return err
 	case string:
-		w.last = t
 		if s != open || general(name, t) {
-			return w.write(w.hide(t))
+			return w.write(w.cover(t, s != inside))
 		}
 		text, n := w.r.stringValue(t)
 		w.n += n
 		return w.write(text)
-	default: // json.Number, bool or nil
-		return w.write(t)
+	case json.Number:
+		if s == secret || general(name, t.String()) {
+			return w.write(w.hide(t.String()))
+		}
 	}
+	return w.write(tok)
 }
 
-// object copies an object, which is stored under parent. all masks every text in it, as
-// in {"secrets": {"stripe": "x"}}.
-func (w *jsonWriter) object(parent string, all bool) error {
+// object copies an object, which is stored under parent. outer says what to mask in it:
+// every text in {"secrets": {"stripe": "x"}}. The object itself stays, because an app
+// that looks into it would break on a text.
+func (w *jsonWriter) object(parent string, outer secrecy) error {
 	w.out.WriteByte('{')
-	called := "" // for {"name": "password", "value": "x"}
+	called := open
+	if len(w.called) > 0 {
+		called, w.called = w.called[0], w.called[1:]
+	}
 	for first := true; w.dec.More(); first = false {
 		if !first {
 			w.out.WriteByte(',')
@@ -308,23 +370,17 @@ func (w *jsonWriter) object(parent string, all bool) error {
 			// "number" says little, but "card.number" does.
 			s = w.r.secrecy(parent+"."+key, false)
 			if s == open && role == valueField {
-				s = w.r.secrecy(called, false)
+				s = called
 			}
 		}
-		if s == open && all {
+		switch {
+		case s != secret && (outer == secret || outer == inside):
+			s = inside
+		case s == open && outer == list:
 			s = list
 		}
-		w.last = ""
-		if s == secret {
-			err = w.secret()
-		} else {
-			err = w.value(key, s)
-		}
-		if err != nil {
+		if err := w.value(key, s); err != nil {
 			return err
-		}
-		if role == nameField {
-			called = w.last
 		}
 	}
 	_, err := w.dec.Token() // closing brace
@@ -348,22 +404,6 @@ func (w *jsonWriter) array(name string, s secrecy) error {
 	_, err := w.dec.Token() // closing bracket
 	w.out.WriteByte(']')
 	return err
-}
-
-// secret masks the next value whole, whatever its type. Empty values and booleans
-// reveal nothing and stay, so an app still sees "no token".
-func (w *jsonWriter) secret() error {
-	var raw json.RawMessage
-	if err := w.dec.Decode(&raw); err != nil {
-		return err
-	}
-	switch string(raw) {
-	case "null", "true", "false", `""`, "{}", "[]", `"` + Mask + `"`:
-		w.out.Write(raw)
-		return nil
-	}
-	w.n++
-	return w.write(Mask)
 }
 
 func (w *jsonWriter) write(v any) error {
