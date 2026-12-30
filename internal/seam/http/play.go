@@ -162,12 +162,12 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isLLM {
 		seam = "llm"
 	}
-	detail := &Detail{Own: owner > 0, Reads: onlyReads(l, body)}
+	detail := &Detail{Own: p.Sure(owner, r.URL.String(), string(body), key), Reads: onlyReads(l, body)}
 	detail.Shape, detail.Like = st.settle(l)
+	detail.Known = detail.Own
 	if traced := requestFromTrace(r.Header); traced > 0 {
-		owner = traced
+		owner, detail.Known = traced, true
 	}
-	detail.Known = owner > 0
 	if requestFromTrace(r.Header) == 0 && copies.Mixed(r.URL.String(), string(body)) {
 		detail.Known, detail.Mixed = false, true
 	}
@@ -181,6 +181,11 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			number, request = req, strconv.Itoa(req)
 			if call = st.match(request, l); call == nil {
 				return 0, false
+			}
+			if !detail.Known {
+				st.mu.Lock()
+				st.guessed[req] = true
+				st.mu.Unlock()
 			}
 			detail.Tools, detail.Route = p.tools(l, call), Route(*call)
 			return call.DurationMS, true
@@ -209,6 +214,20 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Sure reports whether an ID in the texts proves that a call is by owner. One from the request
+// does. One that came in an answer only does if that answer surely went to the right copy.
+func (p *Player) Sure(owner int, texts ...string) bool {
+	p.mu.Lock()
+	st, copies := p.stubs, p.copies
+	p.mu.Unlock()
+	if owner == 0 || copies.sent().Owner(texts...) > 0 {
+		return owner > 0
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return !st.guessed[owner]
+}
+
 // keyHeaders are the headers in which services take an idempotency key.
 var keyHeaders = []string{"Idempotency-Key", "X-Idempotency-Key", "PayPal-Request-Id"}
 
@@ -233,11 +252,18 @@ func idempotencyKey(h http.Header, body []byte) string {
 	return ""
 }
 
-// onlyReads spots a GraphQL query. Every GraphQL call is a POST to one address, and only a
-// mutation changes something.
+// onlyReads spots a POST that changes nothing. Every GraphQL call is a POST to one address,
+// and only a mutation changes something. And a second OAuth token does no harm.
 func onlyReads(l live, body []byte) bool {
-	var doc struct{ Query string }
-	if l.method != http.MethodPost || !strings.Contains(l.path, "graphql") || json.Unmarshal(body, &doc) != nil {
+	var doc struct {
+		Query     string
+		GrantType string `json:"grant_type"`
+	}
+	_ = json.Unmarshal(body, &doc)
+	if form, err := url.ParseQuery(string(body)); l.method == http.MethodPost && (doc.GrantType != "" || err == nil && form.Get("grant_type") != "") {
+		return true
+	}
+	if l.method != http.MethodPost || !strings.Contains(l.path, "graphql") {
 		return false
 	}
 	query := strings.TrimSpace(doc.Query)
