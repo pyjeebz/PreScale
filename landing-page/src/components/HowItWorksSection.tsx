@@ -41,6 +41,17 @@ function renderHighlightedCode(code: string) {
   });
 }
 
+/**
+ * What the copy button gives. The shell of a new Mac runs a pasted comment as a command, and
+ * JSON has no comments.
+ */
+function withoutComments(code: string) {
+  return code
+    .split("\n")
+    .filter((line) => !/^(#|\/\/)/.test(line) && line !== "")
+    .join("\n");
+}
+
 export function HowItWorksSection({
   isDark,
   activeTab,
@@ -119,7 +130,7 @@ export function HowItWorksSection({
         >
           <button
             type="button"
-            onClick={() => onCopy(current.code, `Copied ${current.label} snippet ✓`)}
+            onClick={() => onCopy(withoutComments(current.code), `Copied ${current.label} snippet ✓`)}
             aria-label={`Copy ${current.label} snippet`}
             className="pressable hover-surface absolute right-4 top-4 cursor-pointer rounded-md border p-1.5 opacity-75 hover:opacity-100"
             style={{
