@@ -108,6 +108,7 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 - Python's `aiohttp` ignores the proxy without `trust_env=True`. So do an `httpx` client with a transport of its own and a Go `http.Transport` without `Proxy: http.ProxyFromEnvironment`.
 - A call that skips the proxy is noticed on Linux and Windows only, not on macOS. One to a service on the same machine can be too quick to see, or use a connection from the app's start, which isn't mentioned.
 - The first call that skips the proxy can arrive before the app is stopped, because connections are listed every 20 ms.
+- On a very busy machine, one listing can take a second or more. A call that skips the proxy and is over by then goes unnoticed, and nothing says so.
 - WebSockets, HTTP/2-only services and gRPC aren't supported.
 - A webhook with a signature is turned away, because the signature is masked and the copies differ. Switch the check off in test mode.
 - Secrets in a request's body or address are masked, so a login route itself can't be replayed.
