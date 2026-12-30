@@ -24,7 +24,9 @@ If the address is a database, point the app at a local test database.
 
 Nothing was proved, so don't treat it as a pass. [Why a run is inconclusive](/reference/results#why-a-run-is-inconclusive) lists each reason and what to do.
 
-The most common one after a fix is `seam_unmatched`: your app now makes a call that isn't in the recording. If you changed that on purpose, record the request again.
+The most common one after a fix is `seam_unmatched`: your app now makes a call that isn't in the recording, or leaves out one that is. If you changed that on purpose, record the request again.
+
+If the message says that only some requests left the call out, your app may remember them from an earlier run, in a file or a database. Set [`target.reset_cmd`](/reference/settings) to a command that makes it forget.
 
 ## The webhook is turned away
 
