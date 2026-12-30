@@ -52,6 +52,7 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never mask a live call differently from a recorded one.** `describe` in `internal/seam/http/stubs.go` masks the address and the body as `internal/store` does. Otherwise a replay can't find the recorded answer. Masking a second time must change nothing.
 - **Never report a breaking number under load that broke only once** without saying so. See `sweep` in `internal/runner/runner.go`.
 - **Never let a request that stopped early count towards a pass.** Each one has to make the recorded calls that change something, or have a good reason not to. See `missed` in `internal/runner/reach.go`.
+- **Never guess what an ID looks like, or whose call it is.** Compare a call word by word with the recorded ones; see `internal/seam/http/shape.go`. If the app does several things at once and a call has no ID in it, count the calls of all requests together; see `unsure` in `internal/runner/level.go`.
 - **Never let a replay go by other rules or another recording** without a note that says so. See `changes` in `internal/runner/runner.go`.
 - **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
 - **No telemetry.**
