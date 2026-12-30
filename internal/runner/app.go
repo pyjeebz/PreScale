@@ -31,8 +31,9 @@ type process struct {
 	err    error         // how it ended
 }
 
-// startApp runs a command and waits until it takes requests on port.
-func (r *Runner) startApp(ctx context.Context, command []string, port int, env []string, show io.Writer) (*process, error) {
+// startApp runs a command and waits until it takes requests on port. ours are PreScale's
+// own ports.
+func (r *Runner) startApp(ctx context.Context, command []string, port int, env []string, ours []int, show io.Writer) (started *process, err error) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	// Without this check, an app left running on the port would be tested instead.
 	if err := waitFree(ctx, addr); err != nil {
@@ -56,6 +57,16 @@ func (r *Runner) startApp(ctx context.Context, command []string, port int, env [
 		close(p.exited)
 	}()
 
+	// An app can log in to a service now and use that connection for all its calls later.
+	out := watch(p, ours, p.group.kill)
+	defer func() {
+		// This also explains why the app ended, or never got ready.
+		if _, escaped := out.stop(); escaped != nil {
+			p.stop()
+			started, err = nil, escaped
+		}
+	}()
+
 	deadline := time.After(startTimeout)
 	for {
 		if r.ready(ctx, addr) {
@@ -64,6 +75,7 @@ func (r *Runner) startApp(ctx context.Context, command []string, port int, env [
 		select {
 		case <-time.After(20 * time.Millisecond):
 		case <-p.exited:
+			p.stop() // what it started may still be running
 			return nil, r.crashed(p, "the app stopped before it was ready")
 		case <-ctx.Done():
 			p.stop()
