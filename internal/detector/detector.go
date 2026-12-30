@@ -277,6 +277,9 @@ func duplicates(in Input, groups []*group, res *Result) []store.Violation {
 		if isNew(g, in.Recorded) {
 			hint += " If the app is meant to do this now, record the flow again."
 		}
+		if g.seam != "pg" {
+			hint += " If doing it twice does no harm, as with a price quote, add it to invariants.ignore_duplicates."
+		}
 		who := "One request"
 		if g.request == "" && in.Requests > 1 {
 			who = fmt.Sprintf("%d requests together", in.Requests)
