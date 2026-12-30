@@ -34,10 +34,12 @@ PreScale sits between your app and its Postgres database, and decides which stat
     </Tabs>
   </Step>
   <Step title="Record and look for failures">
+    The second command looks for duplicate rows, and the third for starved connection pools:
+
     ```bash
     prescale record --port 3000 -- npm start
-    prescale amplify --faults webhook-dup   # duplicate rows
-    prescale amplify --at 60x               # starved connection pools
+    prescale amplify --faults webhook-dup
+    prescale amplify --at 60x
     ```
   </Step>
 </Steps>
