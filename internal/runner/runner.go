@@ -209,11 +209,8 @@ func (r *Runner) changes(c store.RunConfig, flow store.Flow) []string {
 func (r *Runner) warmUp(ctx context.Context, b *bench, seed int64, most int, res *Result) (identical bool, l level, err error) {
 	r.say("checking that the app still works the way it was recorded")
 	l, err = r.level(ctx, b, plan{seed: seed}, 1)
-	if err == nil && l.status == store.StatusPass {
-		if other := b.otherReply(l.report.Events[0].Status); other != "" {
-			l.status, l.reason = store.StatusInconclusive, store.ReasonReplyChanged
-			l.detail = "With one request and nothing going wrong, the app " + other + "."
-		}
+	if err == nil && l.reason == store.ReasonReplyChanged {
+		l.detail = "With one request and nothing going wrong, the app " + b.otherReply(l.report.Events[0].Status) + "."
 	}
 	if err != nil || l.status == store.StatusInconclusive || most == 1 || !b.copies.Any() {
 		return false, l, err
