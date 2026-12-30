@@ -54,10 +54,11 @@ type stubs struct {
 	mu       sync.Mutex
 	asked    map[string][]string // different payloads so far, by request and route
 	answered map[string]int      // answers given so far, by request and payload
+	guessed  map[int]bool        // requests that got an answer to a call that may not be theirs
 }
 
 func newStubs(red *redact.Redactor, calls []store.Call) (*stubs, error) {
-	s := &stubs{asked: map[string][]string{}, answered: map[string]int{}}
+	s := &stubs{asked: map[string][]string{}, answered: map[string]int{}, guessed: map[int]bool{}}
 	for _, c := range calls {
 		if c.Statement != nil {
 			continue // the database answers those itself
