@@ -78,7 +78,7 @@ The storm is gone. The note is honest about what's left: one customer still sees
 
 ## Install it
 
-There is no release yet, so build it as above. Once there is one, these install it.
+PreScale is a single program and doesn't need Go. These commands install the newest release.
 
 Linux, macOS and WSL:
 
@@ -192,7 +192,7 @@ Other programs take the same thing as JSON, in a file such as `.mcp.json`:
 
 ## Use it on pull requests
 
-Commit `.prescale/flows`, and GitHub can check every pull request. This works once there is a release:
+Commit `.prescale/flows`, and GitHub can check every pull request:
 
 ```yaml
 name: PreScale
