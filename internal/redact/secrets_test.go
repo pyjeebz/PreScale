@@ -37,6 +37,7 @@ func TestNames(t *testing.T) {
 		"pw", "bearer", "creds", "passcode", "encryption_key", "signingKey", "card[cvc]", "payment_method_data[card][cvc]", "payment_method_data[card][number]",
 		"card.number", "sig", "hmac", "auth", "_auth", "otp", "ssn", "jwt", "code_verifier", "SAMLResponse", "token_hash", "appsecret_proof", "SECRET_KEY_BASE", "JWT_PRIVATE_KEY_BASE64", "aeg-sas-key",
 		"password_confirmation", "password2", "db_password_old", "secretValue", "SecretString",
+		"transactionKey", "security_code", "securityCode", "card[security_code]",
 		"SENDGRID_KEY", "APP_KEY", "STRIPE_KEY_2", "SUPABASE_SERVICE_ROLE_KEY",
 	} {
 		if !r.Sensitive(name) {
@@ -49,6 +50,7 @@ func TestNames(t *testing.T) {
 		"public_key", "publicKey", "STRIPE_PUBLISHABLE_KEY", "publishable_key", "NEXT_PUBLIC_STRIPE_KEY", "VAPID_PUBLIC_KEY", "SSL_KEY",
 		"author", "authorId", "authentication_method", "passed", "bypass", "BYPASS", "compass", "passenger", "monkey", "MONKEY", "keyboard", "keyword", "hotkey", "turkey",
 		"database", "codebase", "threshold", "renew", "signal", "design", "sigma", "secretary", "cookie_policy", "password_required", "has_password_reset", "X-Access-Key-Id", "AWSAccessKeyId", "code", "number", "order_number",
+		"transaction_id", "security_code_check", "pan", "japan", "ccNumber", "accNumber",
 		"session_id", "pin", "value", "name", "", "[]", "-",
 	} {
 		if r.Sensitive(name) {
@@ -135,6 +137,13 @@ func TestBodies(t *testing.T) {
 		"Stripe source":  {formType, "source[object]=card&source[number]=4242424242424242&source[cvc]=HIDE&amount=KEEP"},
 		"Stripe answer":  {jsonType, `{"id":"pi_KEEP","client_secret":"pi_3_secret_HIDE","payment_method_types":["KEEP"],"cvc_check":"KEEP"}`},
 		"card in JSON":   {jsonType, `{"card":{"number":"HIDE","cvc":"HIDE","exp":"KEEP"},"order":{"number":"KEEP"}}`},
+		"PayPal card":    {jsonType, `{"payment_source":{"card":{"number":"4242424242424242","expiry":"KEEP","security_code":"HIDE"}}}`},
+		"card numbers":   {jsonType, `{"pan":"4242424242424242","ccNumber":"4242424242424242","x":{"pan":4242424242424242},"cc":"KEEP@example.com","y":{"pan":"KEEP","ccNumber":"KEEP"}}`},
+		"card in a form": {formType, "pan=4242424242424242&cc_number=4242424242424242&note=KEEP"},
+		"card in XML":    {xmlType, `<Card><Type>KEEP</Type><Number>4242424242424242</Number><SecurityCode>HIDE</SecurityCode></Card><p:Number> 4242424242424242 </p:Number><Order><Number>KEEP</Number></Order>`},
+		"Authorize.net":  {jsonType, `{"createTransactionRequest":{"merchantAuthentication":{"name":"KEEP","transactionKey":"HIDE"},"refId":"KEEP"}}`},
+		"the same, XML":  {xmlType, `<merchantAuthentication><name>KEEP</name><transactionKey>HIDE</transactionKey></merchantAuthentication>`},
+		"Paystack":       {jsonType, `{"id":"KEEP","authorization":{"authorization_code":"AUTH_HIDE","log":[{"by":{"code":"HIDE"}}],"reusable":true},"card":{"type":"KEEP"}}`},
 		"Twilio":         {formType, "To=%2BKEEP&From=%2BKEEP&Body=KEEP&StatusCallback=https%3A%2F%2FKEEP%3Ftoken%3DHIDEabc"},
 		"SendGrid":       {jsonType, `{"personalizations":[{"to":[{"email":"KEEP"}]}],"content":[{"value":"KEEP"}],"note":"` + "SG." + hide + "." + hide + `"}`},
 		"Shopify":        {jsonType, `{"client_id":"KEEP","client_secret":"HIDE","code":"` + hide + `","shop":{"myshopify_domain":"KEEP"},"seen":"` + "shpat" + "_" + strings.Repeat("0a", 16) + `"}`},
