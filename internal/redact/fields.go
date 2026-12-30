@@ -276,7 +276,8 @@ func (p *pass) elements(s string) string {
 			continue
 		}
 		name, before := strings.TrimSpace(s[at:at+n]), s[done:end]
-		if p.r.secrecy(name, p.loose) == open {
+		name = name[strings.LastIndexByte(name, ':')+1:] // "ns:Password"
+		if p.r.secrecy(name, p.loose) == open && roleOf(name) != numberField {
 			continue
 		}
 		// The text starts after the tag before it, which is the one that opens the element.
@@ -294,11 +295,14 @@ func (p *pass) elements(s string) string {
 		} else {
 			continue
 		}
-		if from > to || strings.TrimSpace(before[from:to]) == "" {
+		if from > to {
+			continue
+		}
+		if text := strings.TrimSpace(before[from:to]); text == "" || !p.secret(name, text) {
 			continue
 		}
 		out.WriteString(before[:from])
-		out.WriteString(p.value(name, before[from:to]))
+		out.WriteString(p.hide(before[from:to]))
 		done += to
 	}
 	if done == 0 {
