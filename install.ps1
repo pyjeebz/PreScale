@@ -37,7 +37,7 @@ function Install-PreScale {
         $what = $version
     } else {
         $url = "$releases/latest/download"
-        $missing = "Is there a release yet? See $releases"
+        $missing = "Can this machine reach GitHub? See $releases"
         $what = '(newest release)'
     }
     $file = "prescale_windows_$arch.zip"
