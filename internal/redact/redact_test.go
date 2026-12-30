@@ -70,13 +70,23 @@ func TestBody(t *testing.T) {
 			`{"user":{"password":"[REDACTED]","apiKey":"[REDACTED]","name":"Ada"},"list":[{"client_secret":"[REDACTED]"}]}`, 3,
 		},
 		{
-			"whole objects and numbers under a secret name", jsonType,
-			`{"token":{"id":1},"secret":[1,2],"password":123}`,
-			`{"token":"[REDACTED]","secret":"[REDACTED]","password":"[REDACTED]"}`, 3,
+			"objects and lists under a secret name stay what they are", jsonType,
+			`{"token":{"id":1,"name":"n","more":[{"a":"b","ok":true}],"pin_token":2},"secret":[1,2],"password":123}`,
+			`{"token":{"id":1,"name":"[REDACTED]","more":[{"a":"[REDACTED]","ok":true}],"pin_token":"[REDACTED]"},"secret":["[REDACTED]","[REDACTED]"],"password":"[REDACTED]"}`, 6,
+		},
+		{
+			"an object under a harmless name", jsonType,
+			`{"card":{"brand":"visa","number":"1","cvc":"2"},"password":{"min_length":8,"required":true}}`,
+			`{"card":{"brand":"visa","number":"[REDACTED]","cvc":"[REDACTED]"},"password":{"min_length":8,"required":true}}`, 2,
+		},
+		{
+			"a value before its name", jsonType,
+			`{"env":[{"value":"v","type":"x","key":"DB_PASSWORD"},{"value":"v","key":"REGION"},{"value":{"a":["v"]},"b":{"name":"n"},"name":"token"}]}`,
+			`{"env":[{"value":"[REDACTED]","type":"x","key":"DB_PASSWORD"},{"value":"v","key":"REGION"},{"value":{"a":["[REDACTED]"]},"b":{"name":"n"},"name":"token"}]}`, 2,
 		},
 		{
 			"empty values stay", jsonType,
-			`{"token":null,"password":"","secret":false}`, `{"token":null,"password":"","secret":false}`, 0,
+			`{"token":null,"password":"","secret":false,"cookie":{},"signature":[]}`, `{"token":null,"password":"","secret":false,"cookie":{},"signature":[]}`, 0,
 		},
 		{
 			"key order and exact numbers survive", jsonType,
