@@ -568,6 +568,52 @@ func TestWorkAfterTheReplyIsCaught(t *testing.T) {
 	}
 }
 
+// A webhook handler often replies first and does the work after that. What it does when a call
+// fails counts as much as before the reply.
+func TestRetriesAfterTheReplyAreCaught(t *testing.T) {
+	broken := []config.Fault{{Type: "status_500", Match: "POST /email"}}
+	for _, tt := range []struct {
+		name   string
+		opts   Options
+		n      int
+		wait   time.Duration
+		status string
+	}{
+		{"a broken service", Options{Seed: 1, Faults: broken}, 1, 200 * time.Millisecond, "500"},
+		{"a broken service, two at once", Options{Seed: 1, Faults: broken}, 2, 200 * time.Millisecond, "500"},
+		{"too many at once", Options{Seed: 1, Limits: limits()}, 11, 5 * time.Millisecond, "429"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			for range 2 {
+				rep := fair(t, func() Report {
+					s := New(tt.opts)
+					var wg sync.WaitGroup
+					rep, err := s.Run(t.Context(), "POST /signup", tt.n, func(context.Context, int) string {
+						wg.Go(func() {
+							for range 12 {
+								if (shop{s: s}).call(context.Background(), "POST /email").Action == Respond {
+									return
+								}
+								time.Sleep(tt.wait)
+							}
+						})
+						return "202"
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					wg.Wait()
+					return rep
+				})
+				if got := most(rep, "POST /email", tt.status); got != 12 {
+					t.Errorf("one request tried %d times, want 12", got)
+				}
+			}
+		})
+	}
+}
+
 func TestUnknownCallIsNotReachingTheSeam(t *testing.T) {
 	s := New(Options{})
 	var got Answer
