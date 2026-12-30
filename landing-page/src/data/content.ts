@@ -250,7 +250,7 @@ export const DETECTORS: DetectorItem[] = [
 
 export interface TerminalLine {
   text: string;
-  tone: "primary" | "muted" | "subtle" | "warn" | "fault" | "blue" | "pass";
+  tone: "primary" | "muted" | "subtle" | "blue";
   bold?: boolean;
   isCmd?: boolean;
   cursor?: boolean;
@@ -263,13 +263,13 @@ export const TERMINAL_LINES: TerminalLine[] = [
   { text: "  pass       2 copies", tone: "muted" },
   { text: "  pass       4 copies", tone: "muted" },
   { text: "  pass       8 copies", tone: "muted" },
-  { text: "  fail       16 copies", tone: "warn" },
-  { text: "  fail       12 copies", tone: "warn" },
+  { text: "  fail       16 copies", tone: "primary" },
+  { text: "  fail       12 copies", tone: "primary" },
   { text: "  pass       10 copies", tone: "muted" },
-  { text: "  fail       11 copies", tone: "fault" },
+  { text: "  fail       11 copies", tone: "blue" },
   {
     text: "FAIL  seed 4819  breaks at 11 copies  cause: load, over the limit of 10 calls at once  (1.0s)",
-    tone: "fault",
+    tone: "blue",
     bold: true,
   },
   { text: "      fine with up to 10", tone: "muted" },
@@ -277,14 +277,14 @@ export const TERMINAL_LINES: TerminalLine[] = [
   { text: "        One request called POST /v1/charges 12 times. The limit is 3x.", tone: "primary" },
   {
     text: "        fix: After a 429, wait as long as Retry-After says before trying again, and stop after 2 or 3 tries.",
-    tone: "blue",
+    tone: "muted",
   },
   { text: "      saved  .prescale/4819.json", tone: "subtle" },
   { text: "", tone: "primary" },
   { text: "# after changing 12 tries to 3", tone: "subtle" },
   { text: "$ prescale replay --seed 4819", tone: "primary", isCmd: true },
-  { text: "PASS  seed 4819  11 copies at once  (0.2s)", tone: "pass", bold: true },
-  { text: "      The same trouble happened again, and every rule held.", tone: "pass", cursor: true },
+  { text: "PASS  seed 4819  11 copies at once  (0.2s)", tone: "primary", bold: true },
+  { text: "      The same trouble happened again, and every rule held.", tone: "primary", cursor: true },
 ];
 
 export const SPECS: { label: string; value: string }[] = [
