@@ -153,7 +153,7 @@ func (f Flow) scrubbed(r *redact.Redactor) Flow {
 
 func (e Exchange) scrubbed(r *redact.Redactor) (Exchange, int) {
 	var n [5]int
-	e.Request.URL, n[0] = r.Text(e.Request.URL)
+	e.Request.URL, n[0] = r.URL(e.Request.URL)
 	e.Request.Body, n[1] = r.Body(e.Request.Header.Get("Content-Type"), e.Request.Body)
 	e.Response.Body, n[2] = r.Body(e.Response.Header.Get("Content-Type"), e.Response.Body)
 	e.Request.Header, n[3] = r.Header(e.Request.Header)
@@ -168,20 +168,35 @@ func (f *Flow) validate() error {
 	if f.Trigger.Request.Method == "" || f.Trigger.Request.URL == "" {
 		return errors.New("flow has no inbound request")
 	}
-	check := func(where string, h http.Header) error {
-		// A compressed body can't be searched for secrets, so refuse to save it.
-		if enc := strings.ToLower(h.Get("Content-Encoding")); enc != "" && enc != "identity" {
-			return fmt.Errorf("%s has a %s-encoded body; decode it before saving so secrets can be masked", where, enc)
+	// A compressed body can't be searched for secrets, so it is never saved. A call can be
+	// recognized without its body, and nobody reads the app's own reply again. But a replay
+	// can't do without the request, or without the answer to a call.
+	check := func(what string, h http.Header, body Body, needed bool) error {
+		if enc := Compression(h); enc != "" && (needed || len(body) > 0) {
+			return fmt.Errorf("%s is compressed with %s, so it can't be searched for secrets", what, enc)
 		}
 		return nil
 	}
 	errs := []error{
-		check("inbound request", f.Trigger.Request.Header),
-		check("inbound response", f.Trigger.Response.Header),
+		check("the app's reply", f.Trigger.Response.Header, f.Trigger.Response.Body, false),
+	}
+	if err := check("the request", f.Trigger.Request.Header, f.Trigger.Request.Body, true); err != nil {
+		errs = append(errs, fmt.Errorf("%w; send it without compression, or with gzip", err))
 	}
 	for _, c := range slices.Concat(f.Startup, f.Calls) {
-		where := fmt.Sprintf("call %d", c.Seq)
-		errs = append(errs, check(where+" request", c.Request.Header), check(where+" response", c.Response.Header))
+		errs = append(errs,
+			check(fmt.Sprintf("the body of call %d", c.Seq), c.Request.Header, c.Request.Body, false),
+			check(fmt.Sprintf("the answer to call %d", c.Seq), c.Response.Header, c.Response.Body, true))
 	}
 	return errors.Join(errs...)
+}
+
+// Compression says how a body is compressed, or "" if it isn't. In a recording, that means
+// the body was left out.
+func Compression(h http.Header) string {
+	enc := strings.ToLower(h.Get("Content-Encoding"))
+	if enc == "identity" || enc == "aws-chunked" { // the second only adds signatures
+		return ""
+	}
+	return enc
 }
