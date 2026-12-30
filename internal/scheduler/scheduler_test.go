@@ -661,3 +661,38 @@ func TestCancelAndLateCalls(t *testing.T) {
 		t.Errorf("a call after the run got %+v", got)
 	}
 }
+
+// A statement can wait for a lock inside the database, for as long as the machine likes. That
+// is no time in which the app did something.
+func TestWaitingForALockTakesNoTime(t *testing.T) {
+	for i := range 4 {
+		rep := fair(t, func() Report {
+			s := New(Options{Seed: 3, Limits: config.Limits{DBPool: 10}})
+			rep, err := s.Run(t.Context(), "POST /order", 4, func(ctx context.Context, request int) string {
+				conn := fmt.Sprint("conn_", request)
+				for step, op := range []string{"BEGIN", "UPDATE stock", "COMMIT"} {
+					detail := new(int)
+					s.Do(ctx, Call{Seam: "pg", Host: "postgres", Operation: op, Payload: op, Request: request, Conn: conn, Holds: step < 2, Detail: detail,
+						Resolve: func(int) (int64, bool) { return 1, true }})
+					if step == 1 && request > 1 {
+						time.Sleep(time.Duration(i*(40+30*request)) * time.Millisecond)
+					}
+					s.Answered(detail)
+				}
+				return "200"
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rep
+		})
+		if rep.Starved {
+			continue
+		}
+		for _, e := range rep.Events {
+			if e.VirtualTSMS+e.DurationMS > 60 || e.WaitedMS > 0 {
+				t.Errorf("run %d: %+v took the time that the lock did", i+1, e)
+			}
+		}
+	}
+}
