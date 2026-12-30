@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,6 +70,18 @@ func init() {
 			})
 		}
 		wg.Wait()
+	})
+	// It charges for the last customer as well, and then once more.
+	var last atomic.Value
+	http.HandleFunc("POST /mixer", func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		other := last.Swap(string(body))
+		if other == nil || other == string(body) {
+			ask("POST", charges, string(body))
+			return
+		}
+		ask("POST", charges, string(body)+other.(string))
+		ask("POST", charges, string(body)+other.(string))
 	})
 	if os.Getenv(testApp) != "" && os.Getenv("FLAGS") != "" {
 		go func() { // from its start on, and again and again
@@ -185,5 +198,14 @@ func TestSaysWhatComesTooLate(t *testing.T) {
 	res, err := r.Amplify(t.Context(), AmplifyOptions{Flow: flow, Faults: "server-error"})
 	if err != nil || res.Run.Status != store.StatusPass || !strings.Contains(strings.Join(res.Notes, " "), "POST /events failed after the app had replied") {
 		t.Errorf("%s %+v %q, %v", res.Run.Status, res.Run.Outcome, res.Notes, err)
+	}
+}
+
+// When the answers have gone to the wrong copies, what the app does says nothing.
+func TestMixedUpCopies(t *testing.T) {
+	r, flow := setup(t, "plain", nil)
+	res, err := amplify(t, r, strayFlow(flow, "/mixer", charges+" "+order), 4)
+	if err != nil || res.Run.Status != store.StatusInconclusive || res.Run.Outcome.Reason != store.ReasonMixedUp {
+		t.Errorf("%s %+v %+v, %v", res.Run.Status, res.Run.Outcome, res.Run.Violations, err)
 	}
 }
