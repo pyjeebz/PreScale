@@ -6,6 +6,10 @@
   "outputDirectory": ".",
   "headers": [
     {
+      "source": "/_next/static/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+    },
+    {
       "source": "/install(.sh)?",
       "headers": [
         { "key": "Content-Type", "value": "text/x-shellscript; charset=utf-8" },
