@@ -18,21 +18,21 @@ type live struct {
 	method, host, path string
 	payload            string // hash of the whole call
 	shape              string // the same, with numbers and IDs blanked out
-	text               text   // the query and the body, masked
+	content            string // the query and the body, masked
+	text               text   // the same, in words
 }
 
 func describe(red *redact.Redactor, method string, u *url.URL, h http.Header, body []byte) live {
 	// Recorded calls had their secrets masked, so mask this one before comparing.
-	address, _ := red.URL(u.EscapedPath() + "?" + u.RawQuery)
+	address, masked := red.Call(u.EscapedPath()+"?"+u.RawQuery, h, body)
 	path, query, _ := strings.Cut(address, "?")
-	masked, _ := red.Body(h.Get("Content-Type"), body)
-	content := query + "\x00" + string(masked)
+	content := query + "\x00" + masked
 	words := cut(content)
 	return live{
 		method, u.Host, path,
 		hash(method, u.Host, path, content),
 		hash(method, u.Host, shape(path), words.blank(changes)),
-		words,
+		content, words,
 	}
 }
 
@@ -120,6 +120,44 @@ func (s *stubs) match(request string, l live) *store.Call {
 		s.asked[key] = append(s.asked[key], l.payload)
 	}
 	return route[min(i, len(route)-1)]
+}
+
+// recorded returns the recorded call that l is, or else l itself. One of the two can have a
+// value masked that is readable in the other: the recording masks a key wherever it is, but
+// here the app may use it in a call that doesn't show that it is one.
+func (s *stubs) recorded(l live) live {
+	whole, found := l.path+"\x00"+l.content, l
+	for i := range s.all {
+		st := &s.all[i]
+		if st.payload == l.payload {
+			return l
+		}
+		if found.payload != l.payload || st.method != l.method || st.host != l.host {
+			continue
+		}
+		if other := st.path + "\x00" + st.content; fits(other, whole) || fits(whole, other) {
+			found = st.live
+		}
+	}
+	return found
+}
+
+// fits reports whether s is the same as masked, with something else in the place of each mask.
+func fits(masked, s string) bool {
+	parts := strings.Split(masked, redact.Mask)
+	s, ok := strings.CutPrefix(s, parts[0])
+	for i, part := range parts[1:] {
+		if s == "" {
+			return false
+		}
+		if s = s[1:]; i == len(parts)-2 {
+			return ok && strings.HasSuffix(s, part)
+		}
+		var found bool
+		_, s, found = strings.Cut(s, part)
+		ok = ok && found
+	}
+	return ok && s == ""
 }
 
 // has reports whether calls like this one were recorded.
