@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/pyjeebz/prescale/internal/redact"
 )
 
 // Two calls are the same call if they differ only in what may change from one try to the
@@ -95,9 +97,9 @@ func (s *stubs) settle(l live) (shapeOf, like string) {
 var version = regexp.MustCompile(`^v\d+$`)
 
 // isID reports whether a part of a path looks like an ID: it has a digit in it and isn't an
-// API version.
+// API version. A masked part was one too, and is readable in older recordings.
 func isID(part string) bool {
-	return strings.ContainsAny(part, "0123456789") && !version.MatchString(part)
+	return strings.ContainsAny(part, "0123456789") && !version.MatchString(part) || strings.Contains(part, redact.Mask)
 }
 
 // shape replaces the parts of a path that look like IDs.
@@ -111,17 +113,6 @@ func shape(path string) string {
 	return strings.Join(parts, "/")
 }
 
-// samePlace reports whether live is the path of a recorded call, if one that differs only in
-// an ID counts. The new ID doesn't have to look like one.
-func samePlace(recorded, live string) bool {
-	a, b := strings.Split(recorded, "/"), strings.Split(live, "/")
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] && (!isID(a[i]) || b[i] == "") {
-			return false
-		}
-	}
-	return true
-}
+// samePlace reports whether two paths differ only in IDs. An ID without a digit counts as
+// another path, because "/orders/search" isn't an order.
+func samePlace(a, b string) bool { return a == b || shape(a) == shape(b) }
