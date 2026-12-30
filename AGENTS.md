@@ -118,6 +118,7 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 - A local database keeps what replays write to it. Set `target.reset_cmd`.
 - Postgres is the only database whose calls are put in order. An app that builds its address from settings such as `DB_HOST` gets past the proxy; a note says so, but not on macOS.
 - An app that waits a random time before a retry can still act in a different order.
+- If calls have no ID in them, a request that skips one can go unnoticed while the service refuses others. `missed` then can't tell who was refused, and who never asked. See `atOnce` in `internal/runner/reach.go`.
 
 ## The Postgres seam
 
