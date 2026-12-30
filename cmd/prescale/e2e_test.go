@@ -221,6 +221,10 @@ func TestCheckoutFromRecordingToFix(t *testing.T) {
 	if res := p.want(exitInconclusive, "replay", "--seed", "3"); res.Outcome.Reason != "fault_not_triggered" {
 		t.Errorf("skipped order: %+v", res.Outcome)
 	}
+	p.edit("src/checkout.go", "chargeAttempts = 12", "chargeAttempts = 3", "orderID, err := s.createOrder(r.Context(), in, chargeID)", "orderID, err := \"none\", error(nil)")
+	if res := p.want(exitInconclusive, "replay", "--seed", "4819"); !strings.HasPrefix(res.Advice, "11 of 11 requests never made POST /v1/orders, which is in the recording.") || res.Outcome.SeamReached {
+		t.Errorf("a fix that also skips the order: %q, %+v", res.Advice, res.Outcome)
+	}
 }
 
 func settingsWith(t *testing.T, p *project, more string) string {
