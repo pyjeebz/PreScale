@@ -346,7 +346,7 @@ func (c *conn) pass(ctx context.Context, st *Statement, p parsed, params []strin
 	c.waiting = nil
 	canceled := c.cancels
 	c.mu.Unlock()
-	if answer.Action == scheduler.Respond {
+	if answer.Action == scheduler.Respond || answer.Action == scheduler.Early {
 		c.inTx = st.Holds
 		return nil, nil
 	}
