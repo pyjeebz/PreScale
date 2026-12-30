@@ -68,13 +68,41 @@ type group struct {
 
 func route(c Call) string { return c.Seam + " " + c.Operation + " " + c.Shape }
 
+// expected returns how often a request should make the calls of g: as often as in the
+// recording. Calls with new content, such as an ID of their own, stand in for the recorded
+// ones to the same place that this request didn't make.
+func expected(g *group, groups []*group, recorded []Call) int {
+	want, same := map[string]int{}, route(g.calls[0])
+	for _, c := range recorded {
+		if c.Seam == g.seam && c.Operation == g.operation {
+			want[route(c)]++
+		}
+	}
+	if n := want[same]; n > 0 {
+		return n
+	}
+	for _, other := range groups {
+		if r := route(other.calls[0]); other.request == g.request && want[r] > 0 {
+			want[r] = max(0, want[r]-len(other.calls))
+		}
+	}
+	missing := 0
+	for _, n := range want {
+		missing += n
+	}
+	return max(1, missing)
+}
+
+func isNew(g *group, recorded []Call) bool {
+	same := route(g.calls[0])
+	return len(recorded) > 0 && !slices.ContainsFunc(recorded, func(c Call) bool { return route(c) == same })
+}
+
 // Check runs every detector. Each broken rule is reported once for each operation,
 // for the request that broke it worst.
 func Check(in Input) Result {
-	recorded := map[string]int{}
 	tools := map[llm.ToolCall]int{}
 	for _, c := range in.Recorded {
-		recorded[route(c)]++
 		for _, t := range c.Tools {
 			tools[t]++
 		}
@@ -93,8 +121,8 @@ func Check(in Input) Result {
 
 	var res Result
 	loops, looping := agentLoops(in, tools)
-	res.Violations = append(res.Violations, duplicates(in, groups, recorded, &res)...)
-	res.Violations = append(res.Violations, retries(in, groups, recorded, looping, &res)...)
+	res.Violations = append(res.Violations, duplicates(in, groups, &res)...)
+	res.Violations = append(res.Violations, retries(in, groups, looping, &res)...)
 	res.Violations = append(res.Violations, loops...)
 	res.Violations = append(res.Violations, starvation(in, &res)...)
 	for i := range res.Violations {
@@ -148,7 +176,7 @@ func changesThings(seam, operation string) bool {
 	return seam != "llm" && (strings.HasPrefix(operation, "POST ") || strings.HasPrefix(operation, "PATCH "))
 }
 
-func duplicates(in Input, groups []*group, recorded map[string]int, res *Result) []store.Violation {
+func duplicates(in Input, groups []*group, res *Result) []store.Violation {
 	var found worst
 	if in.Rules.AllowDuplicateSideEffects {
 		return nil
@@ -170,8 +198,8 @@ func duplicates(in Input, groups []*group, recorded map[string]int, res *Result)
 			lost = lost || c.Status == "timeout"
 			events = append(events, c.ID)
 		}
-		expected := max(1, recorded[route(g.calls[0])])
-		extra := len(events) - expected
+		usual := expected(g, groups, in.Recorded)
+		extra := len(events) - usual
 		if extra <= 0 {
 			continue
 		}
@@ -189,16 +217,19 @@ func duplicates(in Input, groups []*group, recorded map[string]int, res *Result)
 		} else if in.Deliveries > 1 {
 			hint += " Also remember which requests were already handled, and skip repeats."
 		}
+		if isNew(g, in.Recorded) {
+			hint += " If the app is meant to do this now, record the flow again."
+		}
 		found.add(g.operation, extra, store.Violation{
 			Type: DuplicateSideEffect, Seam: g.seam, Operation: g.operation, LogicalRequestID: g.request, EventIDs: events,
-			Message:      fmt.Sprintf("One request made %s happen %s. It should happen %s.%s", g.operation, times(len(events)), times(expected), why),
+			Message:      fmt.Sprintf("One request made %s happen %s. It should happen %s.%s", g.operation, times(len(events)), times(usual), why),
 			RecoveryHint: hint,
 		})
 	}
 	return found.list()
 }
 
-func retries(in Input, groups []*group, recorded map[string]int, looping map[string]bool, res *Result) []store.Violation {
+func retries(in Input, groups []*group, looping map[string]bool, res *Result) []store.Violation {
 	var found worst
 	for _, g := range groups {
 		var events []string
@@ -212,7 +243,7 @@ func retries(in Input, groups []*group, recorded map[string]int, looping map[str
 		if len(failed) == 0 {
 			continue
 		}
-		factor := float64(len(events)) / float64(max(1, recorded[route(g.calls[0])])*max(1, in.Deliveries))
+		factor := float64(len(events)) / float64(expected(g, groups, in.Recorded)*max(1, in.Deliveries))
 		res.MaxRetryFactor = max(res.MaxRetryFactor, factor)
 		// A runaway agent repeats its tools too. One report of that is enough.
 		if factor <= float64(in.Rules.MaxRetryAmplification) || looping[g.request] {
