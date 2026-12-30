@@ -389,7 +389,7 @@ func (r *Runner) reset(ctx context.Context) error {
 	cmd := newCommand(ctx, Shell(r.Config.Target.ResetCmd))
 	cmd.Dir = r.Dir
 	if out, err := cmd.CombinedOutput(); err != nil {
-		text, _ := r.Redactor.Text(strings.TrimSpace(string(out)))
+		text, _ := r.Redactor.Output(strings.TrimSpace(string(out)))
 		return envErr("", "target.reset_cmd failed: %v\n%s", err, text)
 	}
 	return nil
