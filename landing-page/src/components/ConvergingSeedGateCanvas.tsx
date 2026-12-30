@@ -35,16 +35,16 @@ export function ConvergingSeedGateCanvas() {
 
       ctx.clearRect(0, 0, w, h);
 
-      const blue = "#5C8FF0";
-      const fault = "#C04E2A";
+      const grey = "#B8B8B8";
+      const blue = "#79A8FF";
 
       for (let i = -5; i <= 5; i++) {
         const bx = cx + i * (w * 0.088);
         const tx = cx + i * 10;
         const grad = ctx.createLinearGradient(bx, h, tx, apexY);
-        grad.addColorStop(0, "rgba(192,78,42,0.42)");
-        grad.addColorStop(0.55, "rgba(92,143,240,0.30)");
-        grad.addColorStop(1, "rgba(92,143,240,0)");
+        grad.addColorStop(0, "rgba(255,255,255,0.22)");
+        grad.addColorStop(0.55, "rgba(121,168,255,0.30)");
+        grad.addColorStop(1, "rgba(121,168,255,0)");
         ctx.strokeStyle = grad;
         ctx.lineWidth = i % 2 === 0 ? 1.2 : 0.75;
         ctx.beginPath();
@@ -55,7 +55,7 @@ export function ConvergingSeedGateCanvas() {
         const p = reduceMotion ? 0.35 + (Math.abs(i) % 4) * 0.12 : (t * 0.28 + (i + 6) * 0.14) % 1;
         const px = bx + (tx - bx) * p;
         const py = h - (h - apexY) * p;
-        ctx.fillStyle = p < 0.42 ? fault : blue;
+        ctx.fillStyle = p < 0.42 ? grey : blue;
         ctx.globalAlpha = reduceMotion ? 0.7 : Math.sin(p * Math.PI) * 0.8;
         ctx.fillRect(px - 2, py - 2, 4, 4);
         ctx.globalAlpha = 1;
