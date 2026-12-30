@@ -44,6 +44,8 @@ type Detail struct {
 	// Known is true if there is no doubt which copy made the call: it has an ID of that copy
 	// in it, or the app passed our trace ID on.
 	Known bool
+	// Mixed is true if the IDs of several copies are in the call, and nothing says whose it is.
+	Mixed bool
 	// Reads is true for a POST that only asks for something, as in GraphQL.
 	Reads bool
 }
@@ -166,6 +168,9 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		owner = traced
 	}
 	detail.Known = owner > 0
+	if requestFromTrace(r.Header) == 0 && copies.Mixed(r.URL.String(), string(body)) {
+		detail.Known, detail.Mixed = false, true
+	}
 	var call *store.Call
 	var number int
 	var request string
