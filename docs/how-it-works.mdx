@@ -58,23 +58,23 @@ export const LimitModel = () => {
   const refused = Math.max(0, copies - limit);
   const breaks = refused > 0 && tries > 3;
   const calls = Math.min(copies, limit) + refused * tries;
-  const accent = "#d0562d";
-  const calm = "#4f8f6b";
+  const blue = "#1f62d0";
+  const grey = "#737373";
   return (
     <div className="not-prose" style={{ border: "1px solid rgba(127,127,127,.3)", borderRadius: 8, padding: 16, display: "grid", gap: 14, fontSize: 14 }}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14 }}>
         <label style={{ display: "grid", gap: 4 }}>
           Copies at the same moment: {copies}
-          <input type="range" min={1} max={20} value={copies} onChange={(e) => setCopies(Number(e.target.value))} />
+          <input type="range" style={{ accentColor: grey }} min={1} max={20} value={copies} onChange={(e) => setCopies(Number(e.target.value))} />
         </label>
         <label style={{ display: "grid", gap: 4 }}>
           Tries after "too many requests": {tries}
-          <input type="range" min={1} max={12} value={tries} onChange={(e) => setTries(Number(e.target.value))} />
+          <input type="range" style={{ accentColor: grey }} min={1} max={12} value={tries} onChange={(e) => setTries(Number(e.target.value))} />
         </label>
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} aria-hidden="true">
         {Array.from({ length: copies }, (_, i) => (
-          <span key={i} style={{ minWidth: 34, padding: "4px 0", textAlign: "center", borderRadius: 4, color: "#fff", background: i < limit ? calm : accent }}>
+          <span key={i} style={{ minWidth: 34, padding: "4px 0", textAlign: "center", borderRadius: 4, color: "#fff", background: i < limit ? grey : blue }}>
             {i < limit ? 1 : tries}
           </span>
         ))}
