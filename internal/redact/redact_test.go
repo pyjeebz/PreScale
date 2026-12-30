@@ -173,11 +173,20 @@ func FuzzBody(f *testing.F) {
 	f.Add("application/json", `{"password":"p","a":[1,{"b":"c"}]}`)
 	f.Add("text/event-stream", "data: {\"token\":\"t\"}\n\n")
 	f.Add("application/x-www-form-urlencoded", "token=a&b=%zz")
+	f.Add("multipart/form-data; boundary=x", "--x\r\nContent-Disposition: form-data; name=\"pass\"\r\n\r\np\r\n--x--")
+	f.Add("text/xml", "<a><Password>p</Password><![CDATA[x]]></a>")
+	f.Add("text/plain", "{ 'password': 'p', url: \"postgres://u:p@h/x?token=t\", tokens: [1, 'a'], \"b\": \"\\\"sig\\\":\\\"x\\\"\"")
+	f.Add("", "caf\xe9 pass=x \x00")
+	f.Add("application/yaml", "name=\"a,value=b, token: {'x': [1]}\nkey: password\nvalue: x")
 	r := New()
 	f.Fuzz(func(t *testing.T, contentType, body string) {
 		once, n := r.Body(contentType, []byte(body))
 		if n == 0 && string(once) != body {
 			t.Fatalf("reported no change but turned %q into %q", body, once)
+		}
+		// A replay compares a call that was masked once with one that was masked twice.
+		if twice, _ := r.Body(contentType, once); string(twice) != string(once) {
+			t.Fatalf("a second pass turned %q into %q (it began as %q)", once, twice, body)
 		}
 	})
 }
