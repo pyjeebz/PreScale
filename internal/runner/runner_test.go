@@ -82,7 +82,8 @@ func runTestApp(mode string) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		case mode == "crash":
-			fmt.Println("panic: nil cart for token=hunter2")
+			// The secret has to go even if the start of its line is too far up to be shown.
+			fmt.Printf("{ 'x-api-key': '%shunter2' }\npassword: hunter2\npanic: nil cart for token=hunter2\n", strings.Repeat("x", 3000))
 			os.Exit(3)
 		case mode == "sneaky" || mode == "early" && os.Getenv("NEXT") == "reuse":
 			sneak()
@@ -106,6 +107,7 @@ func runTestApp(mode string) {
 		}
 	}
 	http.HandleFunc("POST /order", takeOrder(mode))
+	http.HandleFunc("POST /hooks/{key}/pay", payWithSecrets)
 	fmt.Fprintln(os.Stderr, http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil))
 	os.Exit(1)
 }
