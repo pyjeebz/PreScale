@@ -15,6 +15,7 @@ type Statement struct {
 	Shape     string // a hash that stays the same when IDs, dates and numbers change
 	Conn      string
 	Holds     bool // the connection is still in a transaction afterwards
+	Own       bool // one of the request's own IDs is in it
 
 	verb      string
 	savepoint string
