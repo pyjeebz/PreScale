@@ -429,6 +429,32 @@ func TestMatching(t *testing.T) {
 	}
 }
 
+// Every try of one call must have the same shape, whatever its ID looks like.
+func TestShapeOfNewIDs(t *testing.T) {
+	red := redact.New()
+	u, _ := url.Parse("http://bank/v1/charges")
+	at := func(body string) live { return describe(red, "POST", u, nil, []byte(body)) }
+	s, err := newStubs(red, []store.Call{{Exchange: store.Exchange{Request: store.Request{Method: "POST", URL: u.String(), Body: store.Body(`{"amount":1800,"reference":"V1StGXR8_Z5jdHi6B-myT"}`)}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := s.settledShape(at(`{"amount":25,"reference":"V1StGXR8_Z5jdHi6B-myT"}`))
+	if recorded != s.all[0].shape {
+		t.Error("only a number differs, but the shape isn't the recorded one")
+	}
+	want := s.settledShape(at(`{"amount":1800,"reference":"qwertyuiop"}`))
+	for _, id := range []string{"k3j9x0a1bz", "a-b_c-d_e-f_g-h_i-j_k", "ABCDEFGH", "q/8+Zk==", "Zm9v/YmFy+g=", "0b8f7c52-91c4-4c0e-8f39-4a3b2c1d0e9f", "x"} {
+		if got := s.settledShape(at(fmt.Sprintf(`{"amount":1800,"reference":%q}`, id))); got != want {
+			t.Errorf("%q has a shape of its own", id)
+		}
+	}
+	for _, other := range []string{`{"amount":1800}`, `{"amount":1800,"reference":"qwertyuiop","refund":true}`, `{"reference":"qwertyuiop","amount":1800}`} {
+		if got := s.settledShape(at(other)); got == want || got == recorded {
+			t.Errorf("%s has the same shape as another call", other)
+		}
+	}
+}
+
 func TestTraceCarriesTheRequest(t *testing.T) {
 	h := http.Header{"Traceparent": {TraceParent(42)}}
 	if got := requestFromTrace(h); got != 42 {
