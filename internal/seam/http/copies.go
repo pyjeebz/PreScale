@@ -27,6 +27,7 @@ type Copies struct {
 type variant struct {
 	value, before, after string
 	hex                  bool // the number is 12 hex digits; otherwise 4 decimal ones
+	made                 bool // a service made it up in an answer; it isn't in the request
 }
 
 // UsualNames are the fields that differ between copies unless prescale.yaml says
@@ -60,12 +61,14 @@ func NewCopies(flow store.Flow, names []string) *Copies {
 	if form, err := url.ParseQuery(string(req.Body)); err == nil {
 		values = append(values, pick(form, wanted)...)
 	}
+	made := map[string]bool{}
 	if len(names) > 0 {
 		sent := req.URL + string(req.Body)
 		for _, c := range flow.Calls {
 			for _, v := range stringsIn(c.Response.Body, func(n string) bool { return n == "id" }) {
 				if !strings.Contains(sent, v) { // the customer's own IDs are handled above
 					values = append(values, v)
+					made[v] = true
 				}
 			}
 		}
@@ -82,10 +85,19 @@ func NewCopies(flow store.Flow, names []string) *Copies {
 	for _, v := range slices.Compact(values) {
 		inside := slices.ContainsFunc(c.ids, func(id variant) bool { return strings.Contains(v, id.value) })
 		if va, ok := newVariant(v); ok && !inside {
+			va.made = made[v]
 			c.ids = append(c.ids, va)
 		}
 	}
 	return c
+}
+
+// sent returns only the IDs that are in the request itself.
+func (c *Copies) sent() *Copies {
+	if c == nil {
+		return nil
+	}
+	return &Copies{ids: slices.DeleteFunc(slices.Clone(c.ids), func(v variant) bool { return v.made })}
 }
 
 // Any reports whether copies differ at all.
