@@ -30,7 +30,9 @@ PreScale starts your app with settings that send its outside calls to PreScale i
 
 On macOS, check that `record` lists every call that you expect, because PreScale can't warn you there.
 
-On Linux and Windows, a call that gets past PreScale to a service on the same machine can be too quick to notice.
+On Linux and Windows, PreScale watches your app's connections from the moment it starts. It looks 50 times a second, so the first call to the internet can still arrive before your app is stopped.
+
+A call that gets past PreScale to a service on the same machine doesn't stop the run. PreScale only mentions it, and it can miss one that is very quick, or that uses a connection your app opened while it started.
 
 ## Known gaps
 
