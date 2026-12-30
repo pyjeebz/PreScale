@@ -320,7 +320,11 @@ func (c *conn) pass(ctx context.Context, st *Statement, p parsed, params []strin
 
 	took, usual := int64(0), 0
 	if run.Recorded != nil {
-		took, usual = run.Recorded(st.Shape)
+		if took, usual = run.Recorded(st.Shape); usual == 0 {
+			// Many apps put a new random ID in each try, and an ID can look like anything. So
+			// values that weren't recorded don't make it another statement.
+			st.Shape = shapeOf(parsed{safe: "new " + p.safe}, nil)
+		}
 	}
 	c.gated = true
 	st.mu.Lock()
