@@ -88,3 +88,25 @@ func TestShapeIgnoresWhatChangesEachTry(t *testing.T) {
 		t.Error("different products look like the same call")
 	}
 }
+
+func TestMixed(t *testing.T) {
+	flow := store.Flow{Trigger: store.Exchange{Request: store.Request{URL: "http://app/x", Body: store.Body(`{"cart_id":"cart_1","order_id":"0b8f7c52-91c4-4c0e-8f39-4a3b2c1d0e9f","event_id":"ann1@x.test"}`)}}}
+	c := NewCopies(flow, UsualNames)
+	for _, tt := range []struct {
+		copies []int
+		want   bool
+	}{{[]int{1}, false}, {[]int{7}, false}, {[]int{7, 7}, false}, {[]int{1, 7}, true}, {[]int{7, 12}, true}, {nil, false}} {
+		for _, id := range []string{"cart_1", "0b8f7c52-91c4-4c0e-8f39-4a3b2c1d0e9f", "ann1@x.test"} {
+			text := "for"
+			for _, n := range tt.copies {
+				text += " " + c.Personalize(id, n) + ","
+			}
+			if got := c.Mixed(text); got != tt.want {
+				t.Errorf("%q: %v, want %v", text, got, tt.want)
+			}
+		}
+	}
+	if (*Copies)(nil).Mixed("cart_1") {
+		t.Error("without copies there is nothing to mix up")
+	}
+}
