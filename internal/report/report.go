@@ -3,7 +3,9 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
+	"strings"
 
 	"github.com/pyjeebz/prescale/internal/runner"
 	"github.com/pyjeebz/prescale/internal/store"
@@ -67,6 +69,7 @@ func ReplayCommand(seed int64) string { return fmt.Sprintf("prescale replay --se
 
 // Advice says in a sentence what the result means and what to do next.
 func Advice(run store.Run, replay bool) string {
+	detail := run.Outcome.Detail // empty in files from before there was one
 	switch run.Outcome.Reason {
 	case store.ReasonLimitNotReached:
 		if replay {
@@ -74,11 +77,13 @@ func Advice(run store.Run, replay bool) string {
 		}
 		return "No limit was reached, so this only shows the app is fine up to here. Try a larger --at, or --faults timeout."
 	case store.ReasonSeamUnmatched:
-		return "The app made a call that wasn't recorded, or none at all. Don't treat this as fixed. If the app's calls changed on purpose, record the flow again."
+		return cmp.Or(detail, "The app made a call that wasn't recorded, or none at all.") + " Don't treat this as fixed. If the app's calls changed on purpose, record the flow again."
 	case store.ReasonEarlyError:
-		return "The app turned the request away before calling anything. Don't treat this as fixed. If the route needs a login, set target.replay_headers. If it checks IDs, set amplify.vary."
+		return cmp.Or(detail, "The app turned the request away before calling anything.") + " Don't treat this as fixed. If the route needs a login, set target.replay_headers. If it checks IDs, set amplify.vary. If it remembers earlier runs, set target.reset_cmd."
 	case store.ReasonFaultNotTriggered:
-		return "The call that should have failed was never made. Don't treat this as fixed. Check whether the route changed, or record the flow again."
+		return strings.TrimSpace(detail + " The call that should have failed was never made. Don't treat this as fixed. Check whether the route changed, or record the flow again.")
+	case store.ReasonReplyChanged:
+		return strings.TrimSpace(detail + " Don't treat this as fixed. Check that the app works, and that it forgets earlier runs (target.reset_cmd). If the reply changed on purpose, record the flow again.")
 	case store.ReasonMachineTooSlow:
 		return "The app gave up on calls that weren't held back. This machine is too busy, or the app's timeout is under about 200 ms."
 	}
