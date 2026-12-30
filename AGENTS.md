@@ -47,7 +47,7 @@ A route that needs a login gets it from `target.replay_headers`, filled in from 
 - **Never order releases by goroutine timing.** Use `(virtual_ts_ms, seq)`. `seq` is given out when an event is processed. Ties are broken by a seeded rank, never by what arrived first.
 - **Never trust a run with `Disturbed` above 0.** The machine was too slow for the app's own timeout. Run it again, and call it inconclusive if that keeps happening.
 - **Never trust a single pass with `Starved` set.** The machine was too busy to be sure of the order, so it has to pass twice. See `level` in `internal/runner/level.go`.
-- **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux and Windows, which stops the run. Never turn either into a warning.
+- **Never let `amplify` or `replay` reach a real outside service.** A call with no recording gets a clear error, not a pass-through. A client that skips the proxy is caught by `internal/seam/http/node.cjs` in Node, and noticed by `internal/runner/lookout.go` on Linux and Windows, which stops the run. It looks from the app's first moment, because a connection made then can carry every later call. Never turn either into a warning.
 - **Never save a raw secret.** `internal/store` masks on every save. Don't write files around it.
 - **Never report a breaking number under load that broke only once** without saying so. See `sweep` in `internal/runner/runner.go`.
 - **Never print a vague failure.** Each one names the seed, the breaking number, the seam and a recovery hint.
@@ -102,7 +102,8 @@ Read the comment at the top of `internal/scheduler/scheduler.go` before changing
 - A Go app never uses a proxy for `localhost`, so its calls to other services on this machine are missed. Names ending in `.localhost` work.
 - On macOS and Windows, Go apps ignore `SSL_CERT_FILE`, so their HTTPS calls fail while recording.
 - Python's `aiohttp` ignores the proxy without `trust_env=True`. So do an `httpx` client with a transport of its own and a Go `http.Transport` without `Proxy: http.ProxyFromEnvironment`.
-- A call that skips the proxy is noticed on Linux and Windows only, not on macOS. One to a service on the same machine can be too quick to see.
+- A call that skips the proxy is noticed on Linux and Windows only, not on macOS. One to a service on the same machine can be too quick to see, or use a connection from the app's start, which isn't mentioned.
+- The first call that skips the proxy can arrive before the app is stopped, because connections are listed every 20 ms.
 - WebSockets, HTTP/2-only services and gRPC aren't supported.
 - A webhook with a signature is turned away, because the signature is masked and the copies differ. Switch the check off in test mode.
 - Secrets in a request's body are masked, so a login route itself can't be replayed.
