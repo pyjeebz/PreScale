@@ -226,6 +226,26 @@ func (c *Copies) Owner(texts ...string) int {
 	return 0
 }
 
+// Mixed reports whether the texts have the IDs of more than one copy in them.
+func (c *Copies) Mixed(texts ...string) bool {
+	if c == nil {
+		return false
+	}
+	owners := map[int]bool{}
+	for _, v := range c.ids {
+		for _, text := range texts {
+			for n := v.numberAfter(text, v.before); n > 0; n = v.numberAfter(text, v.before) {
+				owners[n] = true
+				text = strings.ReplaceAll(text, v.of(n), "") // it has the recorded ID in it
+			}
+			if replaceWhole(text, v.value, "") != text {
+				owners[1] = true
+			}
+		}
+	}
+	return len(owners) > 1
+}
+
 func (v variant) numberAfter(text, before string) int {
 	width, base := 4, 10
 	if v.hex {
