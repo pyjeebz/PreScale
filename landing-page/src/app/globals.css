@@ -1,5 +1,6 @@
 @import "tailwindcss";
 
+/* Greys and one blue. In the playground and the drawings, blue is only for what broke. */
 :root,
 html.dark {
   --ps-bg: #252525;
@@ -7,7 +8,7 @@ html.dark {
   --ps-card: #313131;
   --ps-muted: rgba(63, 63, 63, 0.58);
   --ps-muted-fg: #b8b8b8;
-  --ps-subtle-fg: #858585;
+  --ps-subtle-fg: #9f9f9f;
   --ps-primary: #e9e9e9;
   --ps-primary-fg: #252525;
   --ps-border: rgba(255, 255, 255, 0.11);
@@ -16,11 +17,7 @@ html.dark {
   --ps-nav-blur: rgba(37, 37, 37, 0.84);
   --ps-hover-tint: rgba(255, 255, 255, 0.045);
   --ps-blue: #79a8ff;
-  --ps-fault: #e07a57;
-  --ps-fault-raw: #c04e2a;
-  --ps-replay-raw: #3b6fd8;
-  --ps-pass: #4ade80;
-  --ps-warn: #eab308;
+  --ps-bar: #737373;
   --ps-footer-bg: #1a1a1a;
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -32,7 +29,7 @@ html.light {
   --ps-fg: #252525;
   --ps-card: #ffffff;
   --ps-muted: rgba(246, 246, 246, 0.92);
-  --ps-muted-fg: #666666;
+  --ps-muted-fg: #737373;
   --ps-subtle-fg: #737373;
   --ps-primary: #252525;
   --ps-primary-fg: #fbfbfb;
@@ -42,11 +39,7 @@ html.light {
   --ps-nav-blur: rgba(255, 255, 255, 0.86);
   --ps-hover-tint: rgba(37, 37, 37, 0.04);
   --ps-blue: #1f62d0;
-  --ps-fault: #c04e2a;
-  --ps-fault-raw: #c04e2a;
-  --ps-replay-raw: #2e62cc;
-  --ps-pass: #15803d;
-  --ps-warn: #b45309;
+  --ps-bar: #949494;
   --ps-footer-bg: #252525;
 }
 
@@ -69,7 +62,7 @@ body {
 }
 
 ::selection {
-  background: #3b6fd8;
+  background: #1f62d0;
   color: #ffffff;
 }
 
@@ -173,9 +166,9 @@ a,
   border-radius: 4px;
   padding: 2px 5px;
   margin: 0 -1px;
-  color: var(--ps-blue);
-  background-color: color-mix(in srgb, var(--ps-blue) 13%, transparent);
-  text-decoration: underline dotted color-mix(in srgb, currentColor 60%, transparent);
+  color: var(--ps-fg);
+  background-color: color-mix(in srgb, var(--ps-fg) 13%, transparent);
+  text-decoration: underline color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: 4px;
   transition: background-color 160ms ease;
 }
@@ -187,8 +180,8 @@ button.code-chip {
 }
 
 .code-chip[data-changed="true"] {
-  color: var(--ps-pass);
-  background-color: color-mix(in srgb, var(--ps-pass) 13%, transparent);
+  color: var(--ps-primary-fg);
+  background-color: var(--ps-primary);
 }
 
 .code-chip:focus-visible,
@@ -199,7 +192,10 @@ button.code-chip {
 
 @media (hover: hover) and (pointer: fine) {
   .code-chip:hover {
-    background-color: color-mix(in srgb, currentColor 24%, transparent);
+    background-color: color-mix(in srgb, var(--ps-fg) 22%, transparent);
+  }
+  .code-chip[data-changed="true"]:hover {
+    background-color: color-mix(in srgb, var(--ps-primary) 88%, transparent);
   }
 }
 
