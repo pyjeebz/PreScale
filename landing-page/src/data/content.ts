@@ -1,14 +1,8 @@
 export const REPO_URL = "https://github.com/pyjeebz/PreScale";
 
-// Set this to true on the day of the first release. Until then, the install commands stop
-// with a message, and the page says so.
-export const RELEASED = false;
-
 export const INSTALL_UNIX = "curl -fsSL https://prescale.dev/install | sh";
 export const INSTALL_WINDOWS = "irm https://prescale.dev/install.ps1 | iex";
-export const INSTALL_COPIED = RELEASED
-  ? "Copied install command ✓"
-  : "Copied ✓ It works once v0.1.0 is out";
+export const INSTALL_COPIED = "Copied install command ✓";
 
 /** The command for the visitor's own system. Call it on a click, not while rendering. */
 export function installCommand() {
