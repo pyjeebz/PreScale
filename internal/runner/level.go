@@ -155,7 +155,7 @@ func observed(e store.Event, detail any) detector.Call {
 	c := detector.Call{Event: e}
 	switch d := detail.(type) {
 	case *httpseam.Detail:
-		c.Shape, c.Tools = d.Shape, d.Tools
+		c.Shape, c.Like, c.Place, c.Tools, c.Reads = d.Shape, d.Like, d.Route, d.Tools, d.Reads
 	case *pgseam.Statement:
 		c.Shape, c.Conn, c.Holds, c.NoEffect = d.Shape, d.Conn, d.Holds, d.NoEffect()
 	}
@@ -252,8 +252,8 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 	}
 	defer app.stop()
 
-	opts := scheduler.Options{Seed: p.seed, Limits: p.limits, Faults: p.faults, Parallel: b.flow.Parallel}
-	if t := b.flow.Trigger; slices.ContainsFunc(b.flow.Calls, func(c store.Call) bool { return c.OffsetMS > t.DurationMS }) {
+	opts := scheduler.Options{Seed: p.seed, Limits: p.limits, Faults: p.faults, Parallel: b.flow.Parallel, Same: sameCall}
+	if b.goesOn() {
 		opts.Linger = 400 * time.Millisecond // the recorder waited 300 ms for calls after the reply
 	}
 	s := scheduler.New(opts)
@@ -336,6 +336,34 @@ func (b *bench) send(ctx context.Context, copies *httpseam.Copies, request int) 
 	return strconv.Itoa(resp.StatusCode)
 }
 
+// goesOn reports whether the app went on making calls after its reply to the recorded request.
+func (b *bench) goesOn() bool {
+	return slices.ContainsFunc(b.flow.Calls, func(c store.Call) bool { return c.OffsetMS > b.flow.Trigger.DurationMS })
+}
+
+// sameCall reports whether a fault is for a call. match is a setting, or a recorded call,
+// and the app may put another ID in the path every time.
+func sameCall(match, operation string) bool {
+	return strings.HasPrefix(operation, match) ||
+		strings.Contains(match, " /") && strings.HasPrefix(httpseam.Blank(operation), httpseam.Blank(match))
+}
+
+// unsure reports whether it is only a guess which copy made a call. The scheduler goes by
+// what the app does right after it was given something. That fails if the app does several
+// things at once.
+func (b *bench) unsure(n int, detail any) bool {
+	if n < 2 || !b.flow.Parallel && !b.goesOn() {
+		return false
+	}
+	switch d := detail.(type) {
+	case *httpseam.Detail:
+		return !d.Known
+	case *pgseam.Statement:
+		return !d.Own
+	}
+	return false
+}
+
 // judge decides between pass, fail and inconclusive. A run only passes when it reached
 // the code under test and nothing kept it from being a fair test.
 func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
@@ -350,17 +378,22 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 	var live []detector.Call
 	for i, e := range rep.Events {
 		if e.Direction == "outbound" {
-			live = append(live, observed(e, rep.Details[i]))
+			c := observed(e, rep.Details[i])
+			c.Unsure = b.unsure(n, rep.Details[i])
+			live = append(live, c)
 		}
 	}
-	l.found = detector.Check(detector.Input{Recorded: b.recorded, Live: live, Deliveries: deliveries, Rules: r.Config.Invariants, WasStarved: p.starved})
+	l.found = detector.Check(detector.Input{Recorded: b.recorded, Live: live, Requests: n, Deliveries: deliveries, Rules: r.Config.Invariants, WasStarved: p.starved})
 
 	inconclusive := func(reason, detail string) level {
 		detail, _ = r.Redactor.Text(detail)
 		l.status, l.reason, l.detail, l.found.Violations = store.StatusInconclusive, reason, detail, nil
 		return l
 	}
-	away := b.turnedAway(visits)
+	away, stray := b.turnedAway(visits), ""
+	if rep.Unmatched > 0 {
+		stray, _ = r.strays(rep, visits)
+	}
 	switch {
 	case rep.Disturbed > 0:
 		return inconclusive(store.ReasonMachineTooSlow, "")
@@ -369,8 +402,8 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 		return l
 	case away != "":
 		return inconclusive(store.ReasonEarlyError, away)
-	case rep.Unmatched > 0:
-		return inconclusive(store.ReasonSeamUnmatched, unknown(rep, visits))
+	case stray != "":
+		return inconclusive(store.ReasonSeamUnmatched, stray)
 	case len(p.faults) > 0 && rep.FaultsFired == 0:
 		return inconclusive(store.ReasonFaultNotTriggered, missed)
 	case !rep.SeamReached:
@@ -394,6 +427,20 @@ func patienceNote(l level) string {
 		}
 	}
 	return ""
+}
+
+// behindNote says what PreScale can't know about work that the app does after its reply.
+func behindNote(l level) string {
+	if l.status != store.StatusPass || len(l.report.Behind) == 0 {
+		return ""
+	}
+	op := ""
+	for _, e := range l.report.Events {
+		if e.Direction == "outbound" && e.Status != "ok" && slices.Contains(l.report.Behind, e.LogicalRequestID) {
+			op = e.Operation
+		}
+	}
+	return fmt.Sprintf("%s failed after the app had replied, and the app didn't try again within 5 seconds. If it does so later, as many job queues do, this run hasn't tested that.", op)
 }
 
 // errorNote counts the users who got an error in a run that broke no rule.
