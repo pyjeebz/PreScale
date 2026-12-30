@@ -75,7 +75,13 @@ func TestStopsWhenACallGetsOutAtTheStart(t *testing.T) {
 		},
 		"record": func(r *Runner, flow store.Flow) error {
 			r.Config.Seams.HTTPProxyPort = testport.Pick(t)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // nobody sends a request
+			// A recording makes the app's login for real. With no port in its address, it would go to
+			// whatever has port 80 on this machine, such as IIS on GitHub's Windows, and wait for that.
+			services := httptest.NewServer(http.NotFoundHandler())
+			defer services.Close()
+			_, port, _ := net.SplitHostPort(services.Listener.Addr().String())
+			t.Setenv("PAY_PORT", port)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // nobody sends a request
 			defer cancel()
 			_, err := r.Record(ctx, RecordOptions{Command: flow.Target.Command, Port: flow.Target.Port})
 			return err
@@ -99,7 +105,7 @@ func TestStopsWhenACallGetsOutAtTheStart(t *testing.T) {
 			err := run[tt.command](r, flow)
 			var e *Error
 			if !errors.As(err, &e) || e.Kind != Usage || !strings.Contains(e.Msg, addr) || !strings.Contains(e.Hint, "trust_env") {
-				t.Errorf("error = %v", err)
+				t.Errorf("error = %v, after %d calls got out", err, calls.Load())
 			}
 			if n := calls.Load(); n > 1 {
 				t.Errorf("%d calls got out, want no more than the first", n)
