@@ -9,9 +9,10 @@ interface SearchProps {
   replay?: Status | null;
 }
 
-const COLOR = { pass: "var(--ps-muted-fg)", fail: "var(--ps-fault)", inconclusive: "var(--ps-warn)" };
-
-/** The attempts of a search so far: on a ruler of copies, or as a list of faults. */
+/**
+ * The attempts of a search so far: on a ruler of copies, or as a list of faults. Hollow is a
+ * pass and filled is a failure. Only the newest failure is blue.
+ */
 export function Search({ steps, most, replay }: SearchProps) {
   const last = steps.length - 1;
   const again = replay !== undefined;
@@ -19,8 +20,8 @@ export function Search({ steps, most, replay }: SearchProps) {
     const status = again && i === last ? replay : s.status;
     return {
       status,
-      color: status === null ? "var(--ps-fg)" : again && i === last && status === "pass" ? "var(--ps-pass)" : COLOR[status],
-      opacity: again && i !== last ? 0.35 : 1,
+      color: i !== last ? "var(--ps-muted-fg)" : status === "fail" ? "var(--ps-blue)" : "var(--ps-fg)",
+      opacity: again && i !== last ? 0.4 : 1,
     };
   };
 
@@ -32,9 +33,14 @@ export function Search({ steps, most, replay }: SearchProps) {
           return (
             <span
               key={i}
-              className="step-in rounded-full border px-2.5 py-1 transition-colors duration-200"
-              style={{ borderColor: status === "pass" && !again ? "var(--ps-border-strong)" : color, color, opacity }}
+              className="step-in inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1"
+              style={{ borderColor: "var(--ps-border-strong)", color: i === last ? "var(--ps-fg)" : "var(--ps-muted-fg)", opacity }}
             >
+              <span
+                aria-hidden="true"
+                className="h-[7px] w-[7px] rounded-full border transition-colors duration-200"
+                style={{ borderColor: color, backgroundColor: status === "pass" && !again ? "transparent" : color }}
+              />
               {status ?? "again"} · {s.fault}
             </span>
           );
@@ -70,7 +76,7 @@ export function Search({ steps, most, replay }: SearchProps) {
             {!covered(s, i) && (
               <span
                 className="absolute left-0 -translate-x-1/2 leading-none"
-                style={{ top: s.status === "pass" ? 40 : 2, fontWeight: i === last ? 600 : 400, opacity }}
+                style={{ top: s.status === "pass" ? 40 : 2, fontWeight: i === last ? 600 : 400, opacity, color: i === last ? "var(--ps-fg)" : undefined }}
               >
                 {s.copies}
               </span>
