@@ -13,6 +13,7 @@ const (
 	secret                // all of it
 	words                 // text, but not numbers: "pass" can also count tests
 	list                  // the same, for each entry of a list or a map: "tokens"
+	inside                // the same, at any depth: all that is in an object called "token"
 )
 
 // Names are compared after normalize, so "X-Api-Key", "api_key" and "apiKey" all
@@ -28,7 +29,7 @@ var (
 		"apikey", "secretkey", "accesskey", "privatekey", "authkey", "encryptionkey",
 		"decryptionkey", "signingkey", "masterkey", "sharedkey", "sessionkey", "serverkey",
 		"subscriptionkey", "applicationkey", "functionskey", "servicerolekey", "licensekey",
-		"saskey", "insertkey", "encryptioncustomerkey",
+		"saskey", "insertkey", "encryptioncustomerkey", "transactionkey", "securitycode",
 	}
 	// These only count as a word of their own: not in "compass" or "author".
 	sensitiveWords = map[string]secrecy{
@@ -166,7 +167,7 @@ const (
 
 func roleOf(name string) role {
 	name = strings.TrimSuffix(name[strings.LastIndexAny(name, "[.")+1:], "]") // "number" of "card[number]"
-	if len(name) > len("number") {
+	if len(name) > len("cc_number") {
 		return noField
 	}
 	switch strings.ToLower(name) {
@@ -176,7 +177,7 @@ func roleOf(name string) role {
 		return valueField
 	case "code":
 		return codeField
-	case "number":
+	case "number", "pan", "cc", "ccnumber", "cc_number", "ccnum", "cc_num", "cardnum", "card_num", "cardno", "card_no":
 		return numberField
 	}
 	return noField
