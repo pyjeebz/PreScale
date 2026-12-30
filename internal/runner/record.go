@@ -84,8 +84,10 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 	switch {
 	case !p.running():
 		return Recorded{}, r.crashed(p, "the app stopped while recording")
-	case errors.Is(err, context.Canceled):
+	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
 		return Recorded{}, err
+	case errors.Is(err, context.Canceled):
+		return Recorded{}, usageErr("give the request more time, such as curl without -m", "whoever sent the request left before the app replied, so nothing was saved")
 	case err != nil:
 		text, _ := r.Redactor.Text(err.Error()) // it names the address
 		return Recorded{}, envErr("", "the recording isn't usable: %s", text)
