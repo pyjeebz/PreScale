@@ -124,9 +124,9 @@ func (p *Player) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var call *store.Call
 	var number int
 	var request string
-	detail := &Detail{Shape: l.shape}
+	detail := &Detail{Shape: st.settledShape(l)}
 	answer := sched.Do(r.Context(), scheduler.Call{
-		Seam: seam, Host: l.host, Operation: l.method + " " + l.path, Payload: l.payload, Shape: l.shape,
+		Seam: seam, Host: l.host, Operation: l.method + " " + l.path, Payload: l.payload, Shape: detail.Shape,
 		Key: key, Request: owner, Detail: detail,
 		Resolve: func(req int) (int64, bool) {
 			number, request = req, strconv.Itoa(req)
