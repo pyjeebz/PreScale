@@ -255,7 +255,7 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 	}
 	defer app.stop()
 
-	opts := scheduler.Options{Seed: p.seed, Limits: p.limits, Faults: p.faults, Parallel: b.flow.Parallel, Same: sameCall}
+	opts := scheduler.Options{Seed: p.seed, Limits: p.limits, Faults: p.faults, Parallel: b.flow.Parallel, Same: sameCall, Most: 50 + 3*len(b.flow.Calls)}
 	if b.goesOn() {
 		opts.Linger = 400 * time.Millisecond // the recorder waited 300 ms for calls after the reply
 	}
@@ -265,7 +265,7 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 	}
 	if b.database != nil {
 		b.database.Use(&pgseam.Run{
-			Gate: s, Owner: copies.Owner, Restore: copies.Restore, Recorded: b.shapes,
+			Gate: s, Owner: copies.Owner, Sure: b.player.Sure, Restore: copies.Restore, Recorded: b.shapes,
 			Done: func(st *pgseam.Statement) { s.Answered(st) },
 		})
 	}
@@ -418,6 +418,8 @@ func (r *Runner) judge(b *bench, p plan, n int, rep scheduler.Report) level {
 	case len(l.found.Violations) > 0:
 		l.status = store.StatusFail
 		return l
+	case rep.Endless:
+		return inconclusive(store.ReasonEndless, fmt.Sprintf("The app went on making calls, and the run was ended after %d of them.", len(live)))
 	case away != "":
 		return inconclusive(store.ReasonEarlyError, away)
 	case stray != "":
@@ -459,6 +461,25 @@ func behindNote(l level) string {
 		}
 	}
 	return fmt.Sprintf("%s failed after the app had replied, and the app didn't try again within 5 seconds. If it does so later, as many job queues do, this run hasn't tested that.", op)
+}
+
+// modelNote says what PreScale can't know about an agent. The model gives its recorded answer
+// whatever it is told, so it doesn't show whether it was told that a call failed.
+func modelNote(l level) string {
+	if l.status != store.StatusPass {
+		return ""
+	}
+	failed := map[string]string{}
+	for _, e := range l.report.Events {
+		switch {
+		case e.Direction != "outbound":
+		case e.Seam != "llm" && e.Status != "ok" && e.Status != "unmatched":
+			failed[e.LogicalRequestID] = e.Operation
+		case e.Seam == "llm" && e.Status == "ok" && failed[e.LogicalRequestID] != "":
+			return fmt.Sprintf("%s failed, and the app went on to ask the model. PreScale gives the recorded answer, so it can't tell whether the app told the model about the failure. Check that it does.", failed[e.LogicalRequestID])
+		}
+	}
+	return ""
 }
 
 // errorNote counts the users who got an error in a run that broke no rule.
