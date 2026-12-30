@@ -17,11 +17,11 @@ It knows a secret by its name or by its shape.
 | Passwords | `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `pass`, `DB_PASS` |
 | Tokens and secrets | `access_token`, `client_secret`, `credentials`, `cookie`, `jwt`, `otp`, and lists such as `tokens` and `api_keys` |
 | Proof of who is calling | `Authorization`, `X-Auth`, `signature`, `sig`, `hmac` |
-| Keys | `api_key`, `secret_key`, `access_key`, `private_key`, `auth_key`, `encryption_key`, `signing_key`, `master_key`, `subscription_key`, `license_key` |
+| Keys | `api_key`, `secret_key`, `access_key`, `private_key`, `auth_key`, `encryption_key`, `signing_key`, `master_key`, `subscription_key`, `license_key`, `transactionKey` |
 | Settings in capitals that end in `_KEY` | `SENDGRID_KEY`, `APP_KEY` |
-| Cards and people | The number and `cvc` of a card, `ssn` |
+| Cards and people | The number, `cvc` and `security_code` of a card, `ssn` |
 
-Only the end of a name counts. Capitals, `-` and `_` make no difference.
+Only the end of a name counts. Capitals, `-` and `_` make no difference. An object under such a name, such as `"token": {"symbol": "ETH", "decimals": 18}`, stays an object: PreScale masks the texts in it and keeps the numbers.
 
 | Shapes | Of what |
 | --- | --- |
@@ -29,6 +29,8 @@ Only the end of a name counts. Capitals, `-` and `_` make no difference.
 | Keys of services | OpenAI, Anthropic, Stripe, GitHub, GitLab, Slack, AWS, Google, SendGrid, Shopify, Supabase, npm, Hugging Face, Groq |
 | Addresses with a password | `postgres://user:password@host` |
 | Webhook addresses | Slack, Discord, Teams, Telegram, Zapier, IFTTT |
+
+A value that is masked in one place is masked in the rest of the recording too. When an answer has `"checkout_token": "c3f9a81be2d4"`, the next call is saved as `/checkouts/[REDACTED]/complete`. This leaves out values that can mean something else in another place: those with fewer than 8 characters, ordinary words, numbers and dates. The name of a host also stays, because PreScale recognizes a call by it.
 
 SQL is saved without its values. A replay gives your app the masked text, so a token that it reads from a recorded answer is `[REDACTED]`.
 
@@ -42,7 +44,8 @@ Look through a recording in `.prescale/flows` before you commit it. These stay r
 
 - **Ordinary data**, such as names, emails, phone numbers and IDs. Record with made-up customers.
 - **A secret with a harmless name.** `key`, `pin` and `session_id` often hold something else, so PreScale leaves them unless it knows the shape of the value. The same goes for a short `code`.
-- **A secret in the path of an address**, unless it has one of the shapes above.
+- **A secret in the path of an address**, unless it has one of the shapes above or is masked elsewhere in the recording.
+- **Numbers in an object with a secret name**, unless their own name is secret too.
 - **A command's short flags**, as in `-p my-password`.
 - **Images, sound and video.** In other binary data, only the readable text is searched.
 - **A secret that arrives in pieces**, spread over several streamed events.
