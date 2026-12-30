@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,16 +28,20 @@ func takeOrder(mode string) http.HandlerFunc {
 	for range 10 {
 		pool <- nil
 	}
+	var seen sync.Map
 	return func(w http.ResponseWriter, r *http.Request) {
 		cart := r.URL.Query().Get("cart_id")
 		c := <-pool
 		defer func() { pool <- c }()
-		if c == nil {
-			var err error
-			if c, err = pgtest.Dial(os.Getenv("ORDERS_URL")); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
+		open := func() (err error) {
+			if c == nil {
+				c, err = pgtest.Dial(os.Getenv("ORDERS_URL"))
 			}
+			return err
+		}
+		if err := open(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
 		charge := func() {
 			req, _ := http.NewRequest(http.MethodPost, "http://pay.localhost:"+os.Getenv("PAY_PORT")+"/v1/charges", strings.NewReader(cart))
@@ -54,6 +59,21 @@ func takeOrder(mode string) http.HandlerFunc {
 		case "newids": // a row ID of its own each time, with letters only
 			charge()
 			_, err = c.Exec("INSERT INTO orders VALUES ($1)", letters())
+		case "checks": // it only looks first, and notes it down when it is done
+			_, _ = c.Exec("SELECT 1 FROM orders")
+			if _, known := seen.Load(cart); !known {
+				_, err = c.Exec("INSERT INTO orders VALUES ($1)", cart)
+				seen.Store(cart, true)
+			}
+		case "logs": // two of its rows don't say whose they are
+			for _, sql := range []string{"INSERT INTO orders VALUES ('" + cart + "')", "INSERT INTO items VALUES ('mug')", "INSERT INTO log VALUES ('created')"} {
+				_, _ = c.Exec(sql)
+				// Without a transaction, a pool lends the connection to whoever is next.
+				pool <- c
+				c = <-pool
+				err = open()
+			}
+			charge()
 		case "once":
 			charge()
 			_, err = c.Exec("INSERT INTO orders_once VALUES ($1) ON CONFLICT DO NOTHING", cart)
@@ -136,6 +156,8 @@ func TestDatabaseApps(t *testing.T) {
 		{"twice", "SELECT POST INSERT", "webhook-dup", 1, store.StatusFail, "duplicate_side_effect", "ON CONFLICT DO NOTHING"},
 		{"newids", "POST INSERT", "webhook-dup", 1, store.StatusFail, "duplicate_side_effect", "ON CONFLICT DO NOTHING"},
 		{"once", "POST INSERT", "webhook-dup", 1, store.StatusPass, "", ""},
+		{"checks", "SELECT INSERT", "webhook-dup", 1, store.StatusFail, "duplicate_side_effect", "ON CONFLICT DO NOTHING"},
+		{"logs", "INSERT INSERT INSERT POST", "", 30, store.StatusPass, "", ""},
 		{"held", "BEGIN POST INSERT COMMIT", "", 70, store.StatusFail, "pool_starvation", "POST /v1/charges before the transaction"},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
