@@ -87,14 +87,23 @@ func (s *Store) SaveFlow(f Flow) (string, Flow, error) {
 	return path, f, writeJSON(path, f)
 }
 
-// LoadFlow reads a saved flow.
+// LoadFlow reads a saved flow. It masks the addresses of its calls again. They are compared
+// with those of the app, and an older version may have left something readable that is
+// masked there now. The rest stays, because the app may need it.
 func (s *Store) LoadFlow(name string) (Flow, error) {
 	var f Flow
 	if err := CheckName(name); err != nil {
 		return f, err
 	}
-	err := readJSON(s.flowPath(name), &f)
-	return f, wrap(err, "flow %q", name)
+	if err := readJSON(s.flowPath(name), &f); err != nil {
+		return f, wrap(err, "flow %q", name)
+	}
+	for _, calls := range [][]Call{f.Startup, f.Calls} {
+		for i := range calls {
+			calls[i].Request.URL, _ = s.red.URL(calls[i].Request.URL)
+		}
+	}
+	return f, nil
 }
 
 // SaveRun masks secrets in r, writes it as <seed>.json and returns the path.
