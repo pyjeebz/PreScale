@@ -12,3 +12,5 @@
 /landing-page/out/
 /landing-page/*.tsbuildinfo
 /landing-page/next-env.d.ts
+/landing-page/public/engine/prescale.wasm
+/landing-page/public/engine/wasm_exec.js
