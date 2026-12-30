@@ -58,7 +58,7 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 		database.Use(recordStatements(rec))
 		env, ours = append(env, database.Env()...), append(ours, database.Ports()...)
 	}
-	p, err := r.startApp(ctx, o.Command, o.Port, env, r.AppOutput)
+	p, err := r.startApp(ctx, o.Command, o.Port, env, ours, r.AppOutput)
 	if err != nil {
 		return Recorded{}, err
 	}
