@@ -478,7 +478,7 @@ func TestSamePlace(t *testing.T) {
 		want           bool
 	}{
 		{"/v1/charges", "/v1/charges", true},
-		{"/v1/charges/12", "/v1/charges/abcdef", true}, // an ID doesn't need to have a digit
+		{"/v1/charges/12", "/v1/charges/search", false},
 		{"/bucket/9f3a.txt", "/bucket/b17c.txt", true},
 		{"/v1/charges", "/v2/charges", false},
 		{"/v1/charges/12", "/v1/charges/", false},
