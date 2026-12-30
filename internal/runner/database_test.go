@@ -51,6 +51,9 @@ func takeOrder(mode string) http.HandlerFunc {
 			_, _ = c.Exec("SELECT 1 FROM orders")
 			charge()
 			_, err = c.Exec("INSERT INTO orders VALUES ($1)", cart)
+		case "newids": // a row ID of its own each time, with letters only
+			charge()
+			_, err = c.Exec("INSERT INTO orders VALUES ($1)", letters())
 		case "once":
 			charge()
 			_, err = c.Exec("INSERT INTO orders_once VALUES ($1) ON CONFLICT DO NOTHING", cart)
@@ -126,6 +129,7 @@ func TestDatabaseApps(t *testing.T) {
 		violation, hint     string
 	}{
 		{"twice", "SELECT POST INSERT", "webhook-dup", 1, store.StatusFail, "duplicate_side_effect", "ON CONFLICT DO NOTHING"},
+		{"newids", "POST INSERT", "webhook-dup", 1, store.StatusFail, "duplicate_side_effect", "ON CONFLICT DO NOTHING"},
 		{"once", "POST INSERT", "webhook-dup", 1, store.StatusPass, "", ""},
 		{"held", "BEGIN POST INSERT COMMIT", "", 70, store.StatusFail, "pool_starvation", "POST /v1/charges before the transaction"},
 	} {
