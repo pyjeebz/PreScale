@@ -8,10 +8,6 @@
   "styling": { "codeblocks": { "theme": { "light": "css-variables", "dark": "css-variables" } } },
   "fonts": { "heading": { "family": "Newsreader", "weight": 400 }, "body": { "family": "Geist" } },
   "favicon": "/favicon.svg",
-  "banner": {
-    "content": "The first release isn't out yet. Until then, [build PreScale from source](/quickstart).",
-    "color": { "light": "#252525", "dark": "#313131" }
-  },
   "navigation": {
     "groups": [
       { "group": "Get started", "pages": ["index", "quickstart", "install", "how-it-works"] },
