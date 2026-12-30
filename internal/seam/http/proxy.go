@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pyjeebz/prescale/internal/store"
 )
 
 // maxBody is the largest request or response the seam will hold.
@@ -207,6 +210,26 @@ func readBody(r io.Reader) ([]byte, error) {
 		err = errTooBig
 	}
 	return b, err
+}
+
+// unpacked returns a body as it was before it was compressed, so that it can be read and
+// searched for secrets. ok is false, and there is no body, if it can't be unpacked.
+func unpacked(h http.Header, body []byte) (plain []byte, ok bool) {
+	how := store.Compression(h)
+	if how == "" || len(body) == 0 {
+		return body, true
+	}
+	if how != "gzip" && how != "x-gzip" {
+		return nil, false
+	}
+	z, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, false
+	}
+	if plain, err = readBody(z); err != nil {
+		return nil, false
+	}
+	return plain, true
 }
 
 // hopHeaders belong to one connection, not to the message.
