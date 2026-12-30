@@ -25,6 +25,14 @@ func calls(lines ...string) []Call {
 				c.IdempotencyKey = value
 			case "shape":
 				c.Shape = value
+			case "like":
+				c.Like = value
+			case "place":
+				c.Place = value
+			case "reads":
+				c.Reads = true
+			case "unsure":
+				c.Unsure = true
 			case "tool":
 				c.Tools = append(c.Tools, llm.ToolCall{Name: value, Input: "{}"})
 			}
@@ -61,6 +69,15 @@ func TestCheck(t *testing.T) {
 		{"a new ID in every try", Input{Recorded: calls("req_1 http POST /orders ok shape=a"), Live: calls("req_1 http POST /orders timeout shape=new", "req_1 http POST /orders ok shape=new")}, DuplicateSideEffect, 1},
 		{"a new ID in both of two recorded calls", Input{Recorded: calls("req_1 http POST /orders ok shape=a", "req_1 http POST /orders ok shape=b"), Live: calls("req_1 http POST /orders ok shape=new", "req_1 http POST /orders ok shape=new")}, "", 0},
 		{"a new ID in one of two recorded calls", Input{Recorded: calls("req_1 http POST /orders ok shape=a", "req_1 http POST /orders ok shape=b"), Live: calls("req_1 http POST /orders ok shape=a", "req_1 http POST /orders ok shape=new", "req_1 http POST /orders ok shape=new")}, DuplicateSideEffect, 1},
+		{"a new ID with letters only", Input{Recorded: calls("req_1 http POST /orders ok shape=a"), Live: calls("req_1 http POST /orders timeout shape=x like=a", "req_1 http POST /orders ok shape=x like=a")}, DuplicateSideEffect, 1},
+		{"another word after the recorded one", Input{Recorded: calls("req_1 http POST /events ok shape=started"), Live: calls("req_1 http POST /events ok shape=started", "req_1 http POST /events ok shape=x like=started")}, "", 0},
+		{"two payments, one of them twice", Input{Recorded: calls("req_1 http POST /pay ok shape=a", "req_1 http POST /pay ok shape=b"), Live: calls("req_1 http POST /pay timeout shape=x like=a", "req_1 http POST /pay ok shape=x like=a", "req_1 http POST /pay ok shape=y like=b")}, DuplicateSideEffect, 1},
+		{"a new ID in the path", Input{Recorded: calls("req_1 http POST /pay/1 ok place=pay"), Live: calls("req_1 http POST /pay/7 timeout place=pay", "req_1 http POST /pay/8 ok place=pay")}, DuplicateSideEffect, 1},
+		{"a POST that only reads", Input{Recorded: order, Live: calls("req_1 http POST /orders timeout reads", "req_1 http POST /orders ok reads")}, "", 0},
+		{"whose calls they are is a guess", Input{Recorded: order, Requests: 2, Live: calls("req_1 http POST /orders ok unsure", "req_1 http POST /orders ok unsure")}, "", 0},
+		{"a guess, but one too many", Input{Recorded: order, Requests: 2, Live: calls("req_1 http POST /orders timeout unsure", "req_1 http POST /orders ok unsure", "req_2 http POST /orders ok unsure")}, DuplicateSideEffect, 1},
+		{"a guess, and a storm", Input{Recorded: order, Requests: 11, Live: calls(append(repeat(10, "req_1 http POST /orders ok unsure"), repeat(5, "req_2 http POST /orders 429 unsure")...)...)}, RetryAmplification, 0},
+		{"a guess, and 3 tries each", Input{Recorded: order, Requests: 12, Live: calls(append(append(repeat(10, "req_1 http POST /orders ok unsure"), repeat(4, "req_2 http POST /orders 429 unsure")...), repeat(2, "req_2 http POST /orders ok unsure")...)...)}, "", 0},
 		{"different content is a different call", Input{Recorded: order, Live: calls("req_1 http POST /orders ok shape=a", "req_1 http POST /orders ok shape=b")}, "", 0},
 		{"reads, puts and model calls may repeat", Input{Live: calls("req_1 http GET /a ok", "req_1 http GET /a ok", "req_1 http PUT /b ok", "req_1 http PUT /b ok", "req_1 llm POST /m ok", "req_1 llm POST /m ok")}, "", 0},
 		{"webhook delivered twice", Input{Recorded: order, Deliveries: 2, Live: calls("req_1 http POST /orders ok", "req_1 http POST /orders ok")}, DuplicateSideEffect, 1},
