@@ -2,7 +2,9 @@
 package detector
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -25,8 +27,19 @@ type Call struct {
 	// Shape is a hash of the request with its numbers and IDs blanked out, so that a
 	// retry with a new timestamp still counts as the same call.
 	Shape string
+	// Like is the Shape of the recorded call that comes closest to this one, if it has
+	// another word somewhere. The word can be a new ID, or make it another call.
+	Like string
+	// Place says where the call went, without the IDs in its path. Empty if the operation
+	// says it all.
+	Place string
 	// Tools are the tools a model asked for in its answer.
 	Tools []llm.ToolCall
+	// Reads is true for a POST that changes nothing.
+	Reads bool
+	// Unsure is true if LogicalRequestID is only a guess. Then only the number of calls that
+	// all requests made together says something.
+	Unsure bool
 
 	// Conn is the database connection a statement used, and Holds says whether that
 	// connection was still inside a transaction afterwards.
@@ -44,6 +57,7 @@ type Call struct {
 type Input struct {
 	Recorded   []Call // all from one request
 	Live       []Call
+	Requests   int // how many there were; 0 if only one
 	Deliveries int // how many times each request was sent; 2 for a repeated webhook
 	Rules      config.Invariants
 	// WasStarved says that this is a replay of a run with pool starvation. A search stops
@@ -60,22 +74,64 @@ type Result struct {
 	Starved        int     // times a request waited too long for a database connection
 }
 
-// group is the calls one request made that amount to the same call.
+// group is the calls one request made that amount to the same call. If it isn't known which
+// request made them, it is those of all requests, and request is "".
 type group struct {
 	request, seam, operation string
 	calls                    []Call
 }
 
-func route(c Call) string { return c.Seam + " " + c.Operation + " " + c.Shape }
+// place is where a call went, and route is the same for calls that amount to the same call.
+func place(c Call) string { return c.Seam + " " + cmp.Or(c.Place, c.Operation) }
+func route(c Call) string { return place(c) + " " + c.Shape }
+
+func maker(c Call) string {
+	if c.Unsure {
+		return ""
+	}
+	return c.LogicalRequestID
+}
+
+// settled returns the calls with their final shapes. A call that has another word than the
+// recorded one is that call with a new ID, if the request didn't make it with the old word.
+// If it did, it is another call, such as "failed" after "started".
+func settled(in Input) []Call {
+	usual, made := map[string]int{}, map[string]int{}
+	for _, c := range in.Recorded {
+		usual[route(c)]++
+	}
+	for _, c := range in.Live {
+		made[maker(c)+" "+route(c)]++
+	}
+	out := slices.Clone(in.Live)
+	for i, c := range out {
+		if c.Like == "" {
+			continue
+		}
+		c.Shape = c.Like
+		times := usual[route(c)]
+		if c.Unsure {
+			times *= max(1, in.Requests)
+		}
+		if made[maker(c)+" "+route(c)] < times {
+			out[i] = c
+		}
+	}
+	return out
+}
 
 // expected returns how often a request should make the calls of g: as often as in the
 // recording. Calls with new content, such as an ID of their own, stand in for the recorded
 // ones to the same place that this request didn't make.
-func expected(g *group, groups []*group, recorded []Call) int {
+func expected(g *group, groups []*group, in Input) int {
+	all := 1
+	if g.request == "" {
+		all = max(1, in.Requests)
+	}
 	want, same := map[string]int{}, route(g.calls[0])
-	for _, c := range recorded {
-		if c.Seam == g.seam && c.Operation == g.operation {
-			want[route(c)]++
+	for _, c := range in.Recorded {
+		if place(c) == place(g.calls[0]) {
+			want[route(c)] += all
 		}
 	}
 	if n := want[same]; n > 0 {
@@ -90,7 +146,7 @@ func expected(g *group, groups []*group, recorded []Call) int {
 	for _, n := range want {
 		missing += n
 	}
-	return max(1, missing)
+	return max(all, missing)
 }
 
 func isNew(g *group, recorded []Call) bool {
@@ -109,11 +165,12 @@ func Check(in Input) Result {
 	}
 	var groups []*group
 	index := map[string]*group{}
+	in.Live = settled(in)
 	for _, c := range in.Live {
-		key := c.LogicalRequestID + " " + route(c)
+		key := maker(c) + " " + route(c)
 		g := index[key]
 		if g == nil {
-			g = &group{request: c.LogicalRequestID, seam: c.Seam, operation: c.Operation}
+			g = &group{request: maker(c), seam: c.Seam, operation: c.Operation}
 			index[key], groups = g, append(groups, g)
 		}
 		g.calls = append(g.calls, c)
@@ -183,7 +240,7 @@ func duplicates(in Input, groups []*group, res *Result) []store.Violation {
 	}
 	for _, g := range groups {
 		ignored := slices.ContainsFunc(in.Rules.IgnoreDuplicates, func(p string) bool { return strings.HasPrefix(g.operation, p) })
-		if ignored || !changesThings(g.seam, g.operation) {
+		if ignored || g.calls[0].Reads || !changesThings(g.seam, g.operation) {
 			continue
 		}
 		// Count the times the work was done. A lost answer still means it was done, and
@@ -198,7 +255,7 @@ func duplicates(in Input, groups []*group, res *Result) []store.Violation {
 			lost = lost || c.Status == "timeout"
 			events = append(events, c.ID)
 		}
-		usual := expected(g, groups, in.Recorded)
+		usual := expected(g, groups, in)
 		extra := len(events) - usual
 		if extra <= 0 {
 			continue
@@ -220,9 +277,13 @@ func duplicates(in Input, groups []*group, res *Result) []store.Violation {
 		if isNew(g, in.Recorded) {
 			hint += " If the app is meant to do this now, record the flow again."
 		}
-		found.add(g.operation, extra, store.Violation{
-			Type: DuplicateSideEffect, Seam: g.seam, Operation: g.operation, LogicalRequestID: g.request, EventIDs: events,
-			Message:      fmt.Sprintf("One request made %s happen %s. It should happen %s.%s", g.operation, times(len(events)), times(usual), why),
+		who := "One request"
+		if g.request == "" && in.Requests > 1 {
+			who = fmt.Sprintf("%d requests together", in.Requests)
+		}
+		found.add(place(g.calls[0]), extra, store.Violation{
+			Type: DuplicateSideEffect, Seam: g.seam, Operation: g.operation, LogicalRequestID: g.calls[0].LogicalRequestID, EventIDs: events,
+			Message:      fmt.Sprintf("%s made %s happen %s. It should happen %s.%s", who, g.operation, times(len(events)), times(usual), why),
 			RecoveryHint: hint,
 		})
 	}
@@ -243,19 +304,34 @@ func retries(in Input, groups []*group, looping map[string]bool, res *Result) []
 		if len(failed) == 0 {
 			continue
 		}
-		factor := float64(len(events)) / float64(expected(g, groups, in.Recorded)*max(1, in.Deliveries))
+		usual := expected(g, groups, in) * max(1, in.Deliveries)
+		factor := float64(len(events)) / float64(usual)
+		message := fmt.Sprintf("One request called %s %s. The limit is %dx.", g.operation, times(len(events)), in.Rules.MaxRetryAmplification)
+		if g.request == "" && in.Requests > 1 {
+			// The first calls are first tries, and what comes on top of those are repeats of
+			// the ones that failed.
+			again := 0
+			for _, c := range g.calls[:min(usual, len(g.calls))] {
+				if c.Status != "ok" {
+					again++
+				}
+			}
+			factor = float64(max(1, again)+max(0, len(events)-usual)) / float64(max(1, again))
+			message = fmt.Sprintf("%d requests called %s %s together, so one of them tried at least %s. The limit is %dx.",
+				in.Requests, g.operation, times(len(events)), times(int(math.Ceil(factor))), in.Rules.MaxRetryAmplification)
+		}
 		res.MaxRetryFactor = max(res.MaxRetryFactor, factor)
 		// A runaway agent repeats its tools too. One report of that is enough.
-		if factor <= float64(in.Rules.MaxRetryAmplification) || looping[g.request] {
+		if factor <= float64(in.Rules.MaxRetryAmplification) || looping[g.calls[0].LogicalRequestID] {
 			continue
 		}
 		hint := "Stop after 2 or 3 tries, and wait longer before each one, with some randomness."
 		if failed["429"] > 0 {
 			hint = "After a 429, wait as long as Retry-After says before trying again, and stop after 2 or 3 tries."
 		}
-		found.add(g.seam+g.operation, len(events), store.Violation{
-			Type: RetryAmplification, Seam: g.seam, Operation: g.operation, LogicalRequestID: g.request, EventIDs: events,
-			Message:      fmt.Sprintf("One request called %s %s. The limit is %dx.", g.operation, times(len(events)), in.Rules.MaxRetryAmplification),
+		found.add(place(g.calls[0]), len(events), store.Violation{
+			Type: RetryAmplification, Seam: g.seam, Operation: g.operation, LogicalRequestID: g.calls[0].LogicalRequestID, EventIDs: events,
+			Message:      message,
 			RecoveryHint: hint,
 		})
 	}
@@ -329,7 +405,7 @@ func agentLoops(in Input, recorded map[llm.ToolCall]int) ([]store.Violation, map
 			continue
 		}
 		for _, t := range c.Tools {
-			k := key{c.LogicalRequestID, t}
+			k := key{maker(c), t}
 			if asked[k] == nil {
 				order = append(order, k)
 			}
@@ -340,16 +416,21 @@ func agentLoops(in Input, recorded map[llm.ToolCall]int) ([]store.Violation, map
 	looping := map[string]bool{}
 	for _, k := range order {
 		calls := asked[k]
-		if len(calls) <= max(in.Rules.MaxAgentRepeatedToolCalls, recorded[k.tool])*max(1, in.Deliveries) {
+		all := 1
+		if k.request == "" {
+			all = max(1, in.Requests)
+		}
+		if len(calls) <= max(in.Rules.MaxAgentRepeatedToolCalls, recorded[k.tool])*max(1, in.Deliveries)*all {
 			continue
 		}
-		looping[k.request] = true
+		request := calls[0].LogicalRequestID
+		looping[request] = true
 		var events []string
 		for _, c := range calls {
 			events = append(events, c.ID)
 		}
 		found.add(k.tool.Name, len(calls), store.Violation{
-			Type: AgentLoopRunaway, Seam: "llm", Operation: calls[0].Operation, LogicalRequestID: k.request, EventIDs: events,
+			Type: AgentLoopRunaway, Seam: "llm", Operation: calls[0].Operation, LogicalRequestID: request, EventIDs: events,
 			Message:      fmt.Sprintf("One request had the model ask for the tool %s with the same input %s. The limit is %d.", k.tool.Name, times(len(calls)), in.Rules.MaxAgentRepeatedToolCalls),
 			RecoveryHint: fmt.Sprintf("When %s fails, send the error back to the model as a tool result, and end the loop after 2 or 3 failures in a row.", k.tool.Name),
 		})
