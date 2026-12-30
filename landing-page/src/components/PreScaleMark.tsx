@@ -7,6 +7,7 @@ export function PreScaleMark({
 }) {
   const outerFill = inverted ? "#FBFBFB" : "var(--ps-fg)";
   const innerFill = inverted ? "#252525" : "var(--ps-bg)";
+  const lineColor = inverted ? "#1F62D0" : "var(--ps-logo-blue)";
 
   return (
     <svg
@@ -23,7 +24,7 @@ export function PreScaleMark({
         y1="5.5"
         x2="12.5"
         y2="22.5"
-        stroke="#C04E2A"
+        stroke={lineColor}
         strokeWidth="2.1"
         strokeLinecap="round"
       />
