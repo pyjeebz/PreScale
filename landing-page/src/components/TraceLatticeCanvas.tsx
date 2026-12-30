@@ -41,8 +41,8 @@ export function TraceLatticeCanvas({ isDark }: TraceLatticeCanvasProps) {
 
       const lineCol = isDark ? "rgba(255,255,255,0.065)" : "rgba(37,37,37,0.08)";
       const rulerCol = isDark ? "rgba(255,255,255,0.34)" : "rgba(37,37,37,0.42)";
-      const blue = isDark ? "#5C8FF0" : "#2E62CC";
-      const fault = "#C04E2A";
+      const grey = isDark ? "#B8B8B8" : "#737373";
+      const blue = isDark ? "#79A8FF" : "#1F62D0";
       const tickSpacing = w < 640 ? 44 : 62;
 
       // Quantized 50ms virtual-time clock lines on the right of SEAM
@@ -65,7 +65,7 @@ export function TraceLatticeCanvas({ isDark }: TraceLatticeCanvasProps) {
       }
 
       // Center vertical BOUNDARY SEAM gate
-      ctx.strokeStyle = fault;
+      ctx.strokeStyle = grey;
       ctx.globalAlpha = 0.62;
       ctx.lineWidth = 1.3;
       ctx.setLineDash([4, 4]);
@@ -74,7 +74,7 @@ export function TraceLatticeCanvas({ isDark }: TraceLatticeCanvasProps) {
       ctx.lineTo(midX, h - 14);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = fault;
+      ctx.fillStyle = grey;
       ctx.globalAlpha = 0.9;
       ctx.fillText("SEAM", midX, 14);
       ctx.globalAlpha = 1;
@@ -104,14 +104,14 @@ export function TraceLatticeCanvas({ isDark }: TraceLatticeCanvasProps) {
         const step = Math.floor((t * 1.25 + i * 0.55) % maxCols);
         const rx = midX + tickSpacing * (step + 1);
         if (rx < w - padX - 18) {
-          const isFault = i === 4 && step === Math.min(2, maxCols - 1);
-          ctx.strokeStyle = isFault ? fault : blue;
-          ctx.lineWidth = isFault ? 2.2 : 1.6;
+          const broke = i === 4 && step === Math.min(2, maxCols - 1);
+          ctx.strokeStyle = broke ? blue : grey;
+          ctx.lineWidth = broke ? 2.2 : 1.6;
           ctx.beginPath();
           ctx.moveTo(rx, y);
           ctx.lineTo(Math.min(w - padX, rx + Math.min(44, tickSpacing - 14)), y);
           ctx.stroke();
-          ctx.fillStyle = isFault ? fault : blue;
+          ctx.fillStyle = broke ? blue : grey;
           ctx.fillRect(rx - 2, y - 2, 4, 4);
         }
       }
