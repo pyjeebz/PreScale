@@ -19,6 +19,7 @@ type live struct {
 	method, host, path string
 	payload            string // hash of the whole call
 	shape              string // the same, with numbers and IDs blanked out
+	content            string // the query and the body, masked
 }
 
 // changing matches the parts of a call that may differ on every try: numbers, dates
@@ -34,7 +35,39 @@ func describe(red *redact.Redactor, method string, u *url.URL, h http.Header, bo
 		method, u.Host, u.EscapedPath(),
 		hash(method, u.Host, u.EscapedPath(), content),
 		hash(method, u.Host, shape(u.EscapedPath()), changing.ReplaceAllString(content, "#")),
+		content,
 	}
+}
+
+var (
+	word = regexp.MustCompile(`[A-Za-z0-9_-]+`)
+	// unknown is one or more words that weren't recorded, with what base64 has between them.
+	unknown = regexp.MustCompile(`\?(?:[/+=.~]*\?)*=*`)
+)
+
+// settledShape returns the shape of l, so that every try of one call has the same one. Many
+// apps put a new random ID in each try, and an ID can look like anything. So in a call that
+// wasn't recorded like this, every word that the recording doesn't have is blanked out.
+func (s *stubs) settledShape(l live) string {
+	known := map[string]bool{}
+	for i := range s.all {
+		st := &s.all[i]
+		if st.shape == l.shape {
+			return l.shape
+		}
+		if st.method == l.method && st.host == l.host && shape(st.path) == shape(l.path) {
+			for _, w := range word.FindAllString(st.content, -1) {
+				known[changing.ReplaceAllString(w, "#")] = true
+			}
+		}
+	}
+	content := word.ReplaceAllStringFunc(strings.ReplaceAll(l.content, "?", " "), func(w string) string {
+		if w = changing.ReplaceAllString(w, "#"); known[w] && w != "#" {
+			return w
+		}
+		return "?" // a number too, because a part of a random ID can be one
+	})
+	return hash(l.method, l.host, shape(l.path), unknown.ReplaceAllString(content, "?"))
 }
 
 func hash(parts ...string) string {
