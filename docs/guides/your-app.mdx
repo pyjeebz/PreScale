@@ -39,10 +39,12 @@ PreScale passes the request on, saves it in `.prescale/flows`, and lists the out
 
 ## Look for failures
 
+The first command sends many requests at the same moment, the second delivers the same request twice, and the third makes answers come too late:
+
 ```bash
-prescale amplify --at 50x --seed 1      # many requests at the same moment
-prescale amplify --faults webhook-dup   # the same request delivered twice
-prescale amplify --faults timeout       # answers that come too late
+prescale amplify --at 50x --seed 1
+prescale amplify --faults webhook-dup
+prescale amplify --faults timeout
 ```
 
 When a rule breaks, PreScale says which one, how to fix it, and how to run it again. [The rules](/reference/rules) and [the faults](/reference/faults) are listed in the reference.
