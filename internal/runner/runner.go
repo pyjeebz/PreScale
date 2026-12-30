@@ -220,7 +220,7 @@ func (r *Runner) warmUp(ctx context.Context, b *bench, seed int64, most int, res
 		return false, l, err
 	}
 	two, err := r.level(ctx, b, plan{seed: seed}, 2)
-	if err != nil || two.status != store.StatusInconclusive || r.Config.Amplify.Vary != nil {
+	if err != nil || two.status != store.StatusInconclusive || two.reason == store.ReasonMixedUp || r.Config.Amplify.Vary != nil {
 		return false, two, err
 	}
 	// The app may look the IDs up and not find the made-up ones. If it didn't say so with an
@@ -361,7 +361,11 @@ func (r *Runner) trials(profile string, flow store.Flow) ([][]config.Fault, erro
 		return nil, usageErr("one of: "+strings.Join(Profiles(r.Config), ", "), "there is no fault profile named %q", profile)
 	}
 	if f.Type == "duplicate_webhook" {
-		return [][]config.Fault{{f}}, nil
+		// An app that first looks whether it knows the webhook is only wrong if the second one
+		// comes before it has made a note of the first.
+		together := f
+		together.DelayMS = 1
+		return [][]config.Fault{{f}, {together}}, nil
 	}
 	var out [][]config.Fault
 	var seen []string
