@@ -47,7 +47,7 @@ faults:                         # example
 invariants:
   max_retry_amplification: 3    # tries of one call before it counts as a storm
   allow_duplicate_side_effects: false
-  ignore_duplicates: ["POST /v1/logs"]   # example; calls that may repeat
+  ignore_duplicates: ["POST /v1/logs"]   # example; calls that may repeat, or be left out
   max_pool_wait_ms: 500         # longest wait for a database connection; 0 turns the rule off
   max_agent_repeated_tool_calls: 3
 
