@@ -25,6 +25,7 @@ const (
 	ReasonSeamUnmatched     = "seam_unmatched"      // the app made other calls than those recorded, or fewer
 	ReasonEarlyError        = "early_error"         // the app replied with an error before any call
 	ReasonReplyChanged      = "reply_changed"       // with nothing going wrong, the app replied differently
+	ReasonMixedUp           = "mixed_up"            // answers went to the wrong copies of the request
 	ReasonFaultNotTriggered = "fault_not_triggered" // the fault's call was never made
 	ReasonMachineTooSlow    = "machine_too_slow"    // the app's timeouts fired because of the machine
 )
