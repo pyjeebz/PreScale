@@ -82,6 +82,9 @@ type Options struct {
 	Quiet time.Duration
 	// Linger is how long to wait after the last reply for work that the app carries on with.
 	Linger time.Duration
+	// Most is how many calls one request may make. An app that tries again for ever would keep
+	// a run going for ever. 0 means no limit.
+	Most int
 	// Same reports whether a call is one that a fault is for. By default, it is one whose
 	// operation starts with the fault's Match.
 	Same func(match, operation string) bool
@@ -155,6 +158,8 @@ type Report struct {
 	// Disturbed counts answers the app gave up on because PreScale was late with them,
 	// and not because of the schedule. A run where this happened can't be trusted.
 	Disturbed int
+	// Endless is true if the run was ended because of Options.Most.
+	Endless bool
 	// Behind lists the requests that had replied when one of their calls went wrong, and that
 	// didn't try it again for as long as we waited.
 	Behind []string
@@ -172,6 +177,9 @@ type Scheduler struct {
 	clock     int64
 	answersMu sync.Mutex
 	answers   []answer // see Answered
+
+	began time.Time
+	calls int // made so far, by all requests
 
 	letIn   int64 // the virtual time of the last call that was let in
 	wrong   bool  // something was heard of too late to be put in order; see when
@@ -199,6 +207,7 @@ type thread struct {
 	done    bool
 	open    int            // calls waiting for an answer
 	sent    map[string]int // payloads sent so far
+	calls   int            // the same, counting only those that are surely its own
 	failed  string         // payload of its last call, if that didn't get an answer
 
 	// While running, the app may act by itself. It has been free to since sinceV in
@@ -323,6 +332,7 @@ func (s *Scheduler) Do(ctx context.Context, c Call) Answer {
 // for each delivery, in its own goroutine.
 func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(ctx context.Context, request int) string) (rep Report, err error) {
 	defer close(s.over)
+	s.began = time.Now()
 	p := startPulse()
 	defer func() { rep.Starved = p.end() || s.wrong }()
 	ctx, cancel := context.WithCancel(ctx)
@@ -349,6 +359,10 @@ func (s *Scheduler) Run(ctx context.Context, operation string, n int, send func(
 	for {
 		if err := s.next(ctx); err != nil {
 			return s.report, err
+		}
+		if s.tooMany() {
+			s.report.Endless = true
+			return s.report, nil
 		}
 		if s.queue.Len() == 0 {
 			for _, th := range s.threads {
@@ -423,6 +437,19 @@ func (s *Scheduler) next(ctx context.Context) error {
 			return s.stallError()
 		}
 	}
+}
+
+// tooMany reports whether a request made more calls than any app needs. An app that sleeps
+// before each try gets there slowly, so after a minute fewer are enough.
+func (s *Scheduler) tooMany() bool {
+	most := s.opts.Most
+	if most == 0 {
+		return false
+	}
+	if time.Since(s.began) > time.Minute {
+		most = most/2 + 1
+	}
+	return s.calls > most*len(s.threads) || slices.ContainsFunc(s.threads, func(th *thread) bool { return th.calls > most })
 }
 
 func (s *Scheduler) stallError() error {
@@ -666,6 +693,9 @@ func (s *Scheduler) handle(m message) {
 		th.acted, th.running = true, th.running && s.hasSlowCall(th)
 		th.open++
 		th.sent[c.Shape]++
+		if s.calls++; c.Request > 0 || len(s.threads) == 1 {
+			th.calls++
+		}
 		th.failed = ""
 		heap.Push(&s.queue, &event{at: at, kind: kindArrive, th: th, call: c})
 	}
