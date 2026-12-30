@@ -17,6 +17,7 @@ html.dark {
   --ps-nav-blur: rgba(37, 37, 37, 0.84);
   --ps-hover-tint: rgba(255, 255, 255, 0.045);
   --ps-blue: #79a8ff;
+  --ps-logo-blue: #1f62d0; /* the logo is light on a dark page, and the other way round */
   --ps-bar: #737373;
   --ps-footer-bg: #1a1a1a;
 
@@ -39,6 +40,7 @@ html.light {
   --ps-nav-blur: rgba(255, 255, 255, 0.86);
   --ps-hover-tint: rgba(37, 37, 37, 0.04);
   --ps-blue: #1f62d0;
+  --ps-logo-blue: #79a8ff;
   --ps-bar: #949494;
   --ps-footer-bg: #252525;
 }
