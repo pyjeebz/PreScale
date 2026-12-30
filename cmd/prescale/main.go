@@ -18,7 +18,7 @@ import (
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
-var version = "0.1.0-dev"
+var version = "0.1.0"
 
 // Exit codes are a public contract. Scripts and coding agents act on them.
 const (
