@@ -141,7 +141,6 @@ export function Playground() {
   const running = !!run && !result && !run.error;
   const attempt = result ?? run?.steps.at(-1) ?? null;
   const [title, detail] = run && result ? verdict(run, result, shop.most) : ["", ""];
-  const tone = !result ? "" : result.status === "fail" ? "var(--ps-fault)" : result.status === "pass" ? "var(--ps-pass)" : "var(--ps-warn)";
   const exit = !result ? "" : result.status === "pass" ? "exit 0" : result.status === "fail" ? "exit 1" : "exit 4";
 
   return (
@@ -293,7 +292,7 @@ export function Playground() {
             {result && (
               <div key={turn.current} className="verdict-in grid gap-3 px-5 py-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-0 lg:px-0">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-4 lg:block lg:px-5">
-                  <h2 className="font-serif-display text-[32px] font-normal leading-[1.1] sm:text-[38px]" style={{ color: tone }}>
+                  <h2 className="font-serif-display text-[32px] font-normal leading-[1.1] sm:text-[38px]">
                     {title}
                   </h2>
                   <span className="font-mono-code text-[11px] lg:mt-2 lg:block" style={{ color: "var(--ps-subtle-fg)" }}>
@@ -302,7 +301,7 @@ export function Playground() {
                 </div>
                 <div className="max-w-[640px] space-y-1.5 text-sm leading-relaxed lg:px-5 lg:pt-2">
                   <p>{detail}</p>
-                  {result.status === "fail" && <p style={{ color: "var(--ps-blue)" }}>{result.violations?.[0]?.recovery_hint}</p>}
+                  {result.status === "fail" && <p style={{ color: "var(--ps-muted-fg)" }}>{result.violations?.[0]?.recovery_hint}</p>}
                   {result.status === "pass" && result.errors > 0 && (
                     <p style={{ color: "var(--ps-muted-fg)" }}>
                       {people(result.errors)} of {result.copies} still got an error page, though. Can you get that to zero?
