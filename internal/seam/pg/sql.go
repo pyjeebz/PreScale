@@ -219,7 +219,10 @@ func understand(all []token) parsed {
 	switch p.verb {
 	case "INSERT", "MERGE":
 		target = nameAfter(rest, "INTO")
-		if upserts(rest) {
+		// The database's answer to "WITH a AS (INSERT ...) SELECT ..." doesn't say how many rows were
+		// added. With ON CONFLICT DO NOTHING in it, a repeat adds none.
+		inside := all[0].is("WITH") && slices.ContainsFunc(rest, func(t token) bool { return t.is("NOTHING") }) && selects(all)
+		if upserts(rest) || inside {
 			p.verb = "UPSERT"
 		}
 	case "DELETE":
@@ -283,6 +286,24 @@ func mainStatement(all []token) (first token, rest []token) {
 		}
 	}
 	return all[0], all[1:]
+}
+
+// selects reports whether the main part of a WITH statement is a SELECT.
+func selects(all []token) bool {
+	depth := 0
+	for _, t := range all {
+		switch {
+		case t.isSymbol("("):
+			depth++
+		case t.isSymbol(")"):
+			depth--
+		case depth == 0 && t.is("INSERT", "UPDATE", "DELETE", "MERGE"):
+			return false
+		case depth == 0 && t.is("SELECT"):
+			return true
+		}
+	}
+	return false
 }
 
 // upserts reports whether an INSERT changes the existing row on a conflict. Repeating
