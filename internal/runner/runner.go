@@ -165,7 +165,10 @@ func (r *Runner) Replay(ctx context.Context, saved store.Run, flow store.Flow) (
 	}
 	defer b.close()
 	c := saved.Config
-	p := plan{seed: saved.Seed, limits: c.Limits, faults: c.Faults, identical: c.IdenticalCopies}
+	for _, n := range r.changes(c, flow) {
+		res.note(n)
+	}
+	p := plan{seed: saved.Seed, limits: c.Limits, faults: c.Faults, identical: c.IdenticalCopies, broke: saved.Violations}
 	p.starved = slices.ContainsFunc(saved.Violations, func(v store.Violation) bool { return v.Type == detector.PoolStarvation })
 	l, err := r.level(ctx, b, p, max(1, c.BreakingConcurrency))
 	if err != nil {
@@ -184,12 +187,34 @@ func (r *Runner) Replay(ctx context.Context, saved store.Run, flow store.Flow) (
 	return res, err
 }
 
+// changes says what isn't as it was when a failure was saved. A replay goes by the rules and
+// the recording there are now, so either can be why it passes. Older files don't say.
+func (r *Runner) changes(c store.RunConfig, flow store.Flow) []string {
+	var out []string
+	if was, is := c.FlowRecordedAt, flow.RecordedAt; !was.IsZero() && !is.IsZero() && !was.Equal(is) {
+		out = append(out, fmt.Sprintf("The flow %s was recorded again after this seed was found. The seed is from the recording of %s UTC, and this replay used the one of %s UTC.",
+			flow.Name, was.UTC().Format(time.DateTime), is.UTC().Format(time.DateTime)))
+	}
+	if c.Rules.MaxRetryAmplification > 0 {
+		if diff := c.Rules.Changes(r.Config.Invariants); len(diff) > 0 {
+			out = append(out, "The rules in prescale.yaml have changed since this seed was found, and this replay used the new ones: "+strings.Join(diff, ", ")+".")
+		}
+	}
+	return out
+}
+
 // warmUp checks, with nothing going wrong, that the app still handles the request the
 // way it was recorded, and that it accepts copies with IDs of their own. It returns an
 // inconclusive level if there is no point in going on.
 func (r *Runner) warmUp(ctx context.Context, b *bench, seed int64, most int, res *Result) (identical bool, l level, err error) {
 	r.say("checking that the app still works the way it was recorded")
 	l, err = r.level(ctx, b, plan{seed: seed}, 1)
+	if err == nil && l.status == store.StatusPass {
+		if other := b.otherReply(l.report.Events[0].Status); other != "" {
+			l.status, l.reason = store.StatusInconclusive, store.ReasonReplyChanged
+			l.detail = "With one request and nothing going wrong, the app " + other + "."
+		}
+	}
 	if err != nil || l.status == store.StatusInconclusive || most == 1 || !b.copies.Any() {
 		return false, l, err
 	}
@@ -197,8 +222,9 @@ func (r *Runner) warmUp(ctx context.Context, b *bench, seed int64, most int, res
 	if err != nil || two.status != store.StatusInconclusive || r.Config.Amplify.Vary != nil {
 		return false, two, err
 	}
-	// The app may look the IDs up and not find the made-up ones.
-	same, err := r.level(ctx, b, plan{seed: seed, identical: true}, 2)
+	// The app may look the IDs up and not find the made-up ones. If it didn't say so with an
+	// error, it could also be an app that does the work only once, whoever asks.
+	same, err := r.level(ctx, b, plan{seed: seed, identical: true, each: two.reason != store.ReasonEarlyError}, 2)
 	if err != nil || same.status == store.StatusInconclusive {
 		return false, two, err
 	}
