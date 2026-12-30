@@ -3,6 +3,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -14,10 +15,13 @@ import (
 	"time"
 
 	"github.com/pyjeebz/prescale/internal/store"
+	"github.com/pyjeebz/prescale/internal/testport"
 )
 
-// elsewhere starts a service that the app calls past the proxy, and counts the calls.
-func elsewhere(t *testing.T, ip string) (addr string, calls *atomic.Int32) {
+// elsewhere starts a service that the app calls past the proxy, and counts the calls. It
+// needs time to answer, as a service on the internet does. Where only one call may get out,
+// give it plenty: with the race detector on a busy machine, one look can take 100 ms.
+func elsewhere(t *testing.T, ip string, takes time.Duration) (addr string, calls *atomic.Int32) {
 	t.Helper()
 	l, err := net.Listen("tcp", ip+":0")
 	if err != nil {
@@ -26,7 +30,7 @@ func elsewhere(t *testing.T, ip string) (addr string, calls *atomic.Int32) {
 	calls = &atomic.Int32{}
 	s := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		calls.Add(1)
-		time.Sleep(100 * time.Millisecond) // no service on the internet is quicker
+		time.Sleep(takes)
 	}))
 	s.Listener.Close()
 	s.Listener = l
@@ -46,7 +50,7 @@ func pretendOutside(t *testing.T) {
 func TestStopsWhenACallGetsOut(t *testing.T) {
 	pretendOutside(t)
 	r, flow := setup(t, "sneaky", nil)
-	addr, calls := elsewhere(t, "127.0.0.2")
+	addr, calls := elsewhere(t, "127.0.0.2", 100*time.Millisecond)
 	_, err := amplify(t, r, flow, 50)
 	var e *Error
 	if !errors.As(err, &e) || e.Kind != Usage || !strings.Contains(e.Msg, addr) || !strings.Contains(e.Hint, "trust_env") {
@@ -57,9 +61,93 @@ func TestStopsWhenACallGetsOut(t *testing.T) {
 	}
 }
 
+// An app can log in while it starts, and then use that connection for all its calls.
+func TestStopsWhenACallGetsOutAtTheStart(t *testing.T) {
+	pretendOutside(t)
+	run := map[string]func(*Runner, store.Flow) error{
+		"amplify": func(r *Runner, flow store.Flow) error {
+			_, err := amplify(t, r, flow, 4)
+			return err
+		},
+		"replay": func(r *Runner, flow store.Flow) error {
+			_, err := r.Replay(t.Context(), store.Run{Config: store.RunConfig{BreakingConcurrency: 4}}, flow)
+			return err
+		},
+		"record": func(r *Runner, flow store.Flow) error {
+			r.Config.Seams.HTTPProxyPort = testport.Pick(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // nobody sends a request
+			defer cancel()
+			_, err := r.Record(ctx, RecordOptions{Command: flow.Target.Command, Port: flow.Target.Port})
+			return err
+		},
+	}
+	for _, tt := range []struct{ command, mode, next string }{
+		{"amplify", "early", "reuse"},
+		{"replay", "early", "reuse"},
+		{"record", "early", "reuse"},
+		{"amplify", "early", "close"},
+		{"amplify", "early", "exit"},
+		{"amplify", "early", "hang"},
+		{"amplify", "starter", "reuse"}, // as with "npm start"
+	} {
+		t.Run(tt.command+" "+tt.mode+" "+tt.next, func(t *testing.T) {
+			r, flow := setup(t, tt.mode, nil)
+			addr, calls := elsewhere(t, "127.0.0.2", 500*time.Millisecond)
+			t.Setenv("STARTS", "early")
+			t.Setenv("NEXT", tt.next)
+			began := time.Now()
+			err := run[tt.command](r, flow)
+			var e *Error
+			if !errors.As(err, &e) || e.Kind != Usage || !strings.Contains(e.Msg, addr) || !strings.Contains(e.Hint, "trust_env") {
+				t.Errorf("error = %v", err)
+			}
+			if n := calls.Load(); n > 1 {
+				t.Errorf("%d calls got out, want no more than the first", n)
+			}
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("it took %v", took)
+			}
+			// Had anything been left behind, it would take requests by then.
+			time.Sleep(700 * time.Millisecond)
+			if conn, err := net.Dial("tcp", testport.Addr(flow.Target.Port)); err == nil {
+				conn.Close()
+				t.Error("the app is still running")
+			}
+		})
+	}
+}
+
+// What an app does nearby while it starts is its own business.
+func TestCallNearbyAtTheStartIsFine(t *testing.T) {
+	r, flow := setup(t, "early", nil)
+	_, calls := elsewhere(t, "127.0.0.1", 100*time.Millisecond)
+	for _, next := range []string{"close", "keep"} {
+		t.Setenv("NEXT", next)
+		if res, err := amplify(t, r, flow, 2); err != nil || res.Run.Status != store.StatusPass || len(res.Notes) != 0 {
+			t.Errorf("%s: result = %+v, %v", next, res, err)
+		}
+	}
+	if calls.Load() == 0 {
+		t.Error("the app made no such call")
+	}
+}
+
+// Asked to stop, many apps finish their requests first.
+func TestDoesNotWaitForAPoliteApp(t *testing.T) {
+	pretendOutside(t)
+	r, flow := setup(t, "polite", nil)
+	addr, calls := elsewhere(t, "127.0.0.2", 500*time.Millisecond)
+	if _, err := amplify(t, r, flow, 1); err == nil || !strings.Contains(err.Error(), addr) {
+		t.Errorf("error = %v", err)
+	}
+	if n := calls.Load(); n > 1 {
+		t.Errorf("%d calls got out, want no more than the first", n)
+	}
+}
+
 func TestSaysWhenACallNearbyIsMissed(t *testing.T) {
 	r, flow := setup(t, "sneaky", nil)
-	addr, _ := elsewhere(t, "127.0.0.1")
+	addr, _ := elsewhere(t, "127.0.0.1", 100*time.Millisecond)
 	res, err := amplify(t, r, flow, 2)
 	if err != nil || res.Run.Status != store.StatusPass || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], addr) {
 		t.Errorf("result = %+v, %v", res, err)
@@ -73,7 +161,7 @@ func TestSaysWhenACallNearbyIsMissed(t *testing.T) {
 func TestDatabaseFarAwayIsRefused(t *testing.T) {
 	pretendOutside(t)
 	r, flow := setup(t, "database", nil)
-	addr, _ := elsewhere(t, "127.0.0.2")
+	addr, _ := elsewhere(t, "127.0.0.2", 100*time.Millisecond)
 	was := databasePorts
 	databasePorts = append([]uint16{netip.MustParseAddrPort(addr).Port()}, was...)
 	t.Cleanup(func() { databasePorts = was })
