@@ -58,7 +58,7 @@ main() {
   version=${PRESCALE_VERSION:-}
   if [ -z "$version" ]; then
     url=$releases/latest/download
-    missing="Is there a release yet? See $releases"
+    missing="Can this machine reach GitHub? See $releases"
   else
     version=v${version#v}
     url=$releases/download/$version
