@@ -5,9 +5,11 @@ import { useEffect, useRef } from "react";
 interface OpticalRayFanCanvasProps {
   isDark: boolean;
   gridRef: React.RefObject<HTMLDivElement | null>;
+  /** The line of text that the rays start right below. */
+  aboveRef: React.RefObject<HTMLElement | null>;
 }
 
-export function OpticalRayFanCanvas({ isDark, gridRef }: OpticalRayFanCanvasProps) {
+export function OpticalRayFanCanvas({ isDark, gridRef, aboveRef }: OpticalRayFanCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -53,7 +55,8 @@ export function OpticalRayFanCanvas({ isDark, gridRef }: OpticalRayFanCanvasProp
       }
 
       const seams = Array.from({ length: cols + 1 }, (_, i) => gridLeft + (gridW * i) / cols);
-      const seamY = Math.min(182, gridTopY * 0.28);
+      const above = aboveRef.current?.getBoundingClientRect();
+      const seamY = above ? above.bottom - rect.top + 9 : Math.min(182, gridTopY * 0.28);
       const lineCol = isDark ? "rgba(255,255,255,0.10)" : "rgba(37,37,37,0.11)";
       const blue = isDark ? "#6E9DF5" : "#2E62CC";
       const fault = "#C04E2A";
@@ -159,7 +162,7 @@ export function OpticalRayFanCanvas({ isDark, gridRef }: OpticalRayFanCanvasProp
       ro.disconnect();
       io.disconnect();
     };
-  }, [isDark, gridRef]);
+  }, [isDark, gridRef, aboveRef]);
 
   return (
     <canvas
