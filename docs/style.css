@@ -37,3 +37,8 @@
 :root .callout[data-callout-type] [data-component-part="callout-content"] {
   color: var(--mint-foreground);
 }
+
+/* Only the regular weight is loaded, and a browser that has to fake a bold one smears it. */
+:root :is(h1, h2, h3, h4) {
+  font-weight: 400;
+}
