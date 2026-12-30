@@ -189,7 +189,16 @@ func (r *Runner) crashed(p *process, what string) error {
 }
 
 func (r *Runner) lastOutput(p *process) string {
-	text, _ := r.Redactor.Text(p.output.String())
+	const most = 2000
+	// Mask first and cut after. The other way around, a value could lose the name in front
+	// of it, or a private key its first line.
+	text, _ := r.Redactor.Output(p.output.String())
+	if len(text) > most {
+		text = text[len(text)-most:]
+		if _, rest, ok := strings.Cut(text, "\n"); ok {
+			text = rest
+		}
+	}
 	if text == "" {
 		return ""
 	}
@@ -206,9 +215,9 @@ type tail struct {
 func (t *tail) Write(b []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	const most = 2000
+	const most = 64 << 10 // more than is shown; see lastOutput
 	t.text = append(t.text, b...)
-	if len(t.text) > most {
+	if len(t.text) > 2*most {
 		t.text = append([]byte(nil), t.text[len(t.text)-most:]...)
 	}
 	if t.also != nil {
