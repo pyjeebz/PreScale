@@ -151,8 +151,11 @@ func (b *bench) alike(p plan) bool {
 //     later call, or it may just have returned early.
 func (b *bench) missed(p plan, rep scheduler.Report, visits []*visit) string {
 	same := !p.each && b.alike(p)
-	made, shared := map[string]int{}, map[string]bool{}
+	made, shared, sent := map[string]int{}, map[string]bool{}, 0
 	for i, e := range rep.Events {
+		if e.Direction == "inbound" {
+			sent++
+		}
 		if e.Direction != "outbound" || e.Status != "ok" {
 			continue
 		}
@@ -184,7 +187,9 @@ func (b *bench) missed(p plan, rep scheduler.Report, visits []*visit) string {
 			if made[g.route] > 0 && shared[g.route] {
 				later := slices.ContainsFunc(b.goals[i+1:], func(g goal) bool { return v.made[g.route] > 0 })
 				// If enough of these calls were made, only our guess whose they were is wrong.
-				if g.reads || later || made[g.route] >= able*g.times {
+				// Who was refused is the same guess, so able can be too high. But if as many
+				// were open at once as all requests together have to make, nobody left one out.
+				if g.reads || later || made[g.route] >= able*g.times || atOnce(rep, g.route) >= sent*g.times {
 					continue
 				}
 			}
@@ -202,6 +207,25 @@ func (b *bench) missed(p plan, rep scheduler.Report, visits []*visit) string {
 		return ""
 	}
 	return b.shortText(b.goals[worst], short[worst], visits)
+}
+
+// atOnce returns the most calls to a route that were open at the same moment, whoever made them.
+// A request waits for a bad answer before it tries again, so its tries don't add up here. That is
+// why this counts for more than the number of refused calls: they can all be from one request that
+// kept trying, while another never made the call. What it can't notice is a request that makes
+// more of these calls at once than in the recording, and so stands in for another.
+func atOnce(rep scheduler.Report, route string) int {
+	most := 0
+	var ends []int64 // of the calls that are open
+	for i, e := range rep.Events {
+		if e.Direction != "outbound" || liveRoute(e, rep.Details[i]) != route {
+			continue
+		}
+		ends = slices.DeleteFunc(ends, func(end int64) bool { return end <= e.VirtualTSMS })
+		ends = append(ends, e.VirtualTSMS+e.DurationMS)
+		most = max(most, len(ends))
+	}
+	return most
 }
 
 // shortText says how many requests stopped before a goal, and what is known about why. short
