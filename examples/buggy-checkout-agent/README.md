@@ -34,12 +34,30 @@ Bug 1 also appears when the same checkout is delivered twice.
 
 ## Find them with PreScale
 
-Build both, then record each request once. `record` waits until you send the request to port 19090.
+Build both:
 
 ```bash
 go build -o prescale ./cmd/prescale && go build -o shop ./examples/buggy-checkout-agent
-./prescale record -- ./shop     # then: curl -d '{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}' http://127.0.0.1:19090/checkout
-./prescale record -- ./shop     # then: curl -d '{"question":"Is the blue mug in stock?"}' http://127.0.0.1:19090/agent
+```
+
+Then record each request once. `record` waits until you send the request to port 19090, so do that in a second terminal:
+
+```bash
+./prescale record -- ./shop
+```
+
+```bash
+curl -d '{"cart_id":"cart_1","sku":"mug-blue","amount_cents":1800}' http://127.0.0.1:19090/checkout
+```
+
+Start `record` again for the agent:
+
+```bash
+./prescale record -- ./shop
+```
+
+```bash
+curl -d '{"question":"Is the blue mug in stock?"}' http://127.0.0.1:19090/agent
 ```
 
 | Bug | Command | Result |
