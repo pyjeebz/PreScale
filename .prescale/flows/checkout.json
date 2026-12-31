@@ -1,0 +1,112 @@
+{
+  "schema_version": "1",
+  "prescale_version": "0.1.0",
+  "name": "checkout",
+  "recorded_at": "2026-12-31T01:32:06Z",
+  "target": {
+    "command": [
+      "./shop"
+    ],
+    "port": 8080
+  },
+  "trigger": {
+    "request": {
+      "method": "POST",
+      "url": "http://127.0.0.1:8080/checkout",
+      "header": {
+        "Accept": [
+          "*/*"
+        ],
+        "Content-Type": [
+          "application/x-www-form-urlencoded"
+        ],
+        "User-Agent": [
+          "curl/8.5.0"
+        ]
+      },
+      "body": "{\"cart_id\":\"cart_1\",\"sku\":\"mug-blue\",\"amount_cents\":1800}"
+    },
+    "response": {
+      "status": 200,
+      "header": {
+        "Content-Type": [
+          "application/json"
+        ],
+        "Date": [
+          "Thu, 31 Dec 2026 01:32:06 GMT"
+        ]
+      },
+      "body": "{\"charge_id\":\"ch_1\",\"order_id\":\"ord_1\",\"status\":\"confirmed\"}\n"
+    },
+    "duration_ms": 107
+  },
+  "calls": [
+    {
+      "seq": 1,
+      "seam": "http",
+      "offset_ms": 3,
+      "request": {
+        "method": "POST",
+        "url": "http://payments.localhost:9099/v1/charges",
+        "header": {
+          "Content-Type": [
+            "application/json"
+          ],
+          "Idempotency-Key": [
+            "charge-cart_1"
+          ],
+          "User-Agent": [
+            "Go-http-client/1.1"
+          ]
+        },
+        "body": "{\"amount_cents\":1800,\"email\":\"\"}"
+      },
+      "response": {
+        "status": 200,
+        "header": {
+          "Content-Type": [
+            "application/json"
+          ],
+          "Date": [
+            "Thu, 31 Dec 2026 01:32:06 GMT"
+          ]
+        },
+        "body": "{\"id\":\"ch_1\",\"status\":\"succeeded\"}\n"
+      },
+      "duration_ms": 0
+    },
+    {
+      "seq": 2,
+      "seam": "http",
+      "offset_ms": 56,
+      "request": {
+        "method": "POST",
+        "url": "http://orders.localhost:9099/v1/orders",
+        "header": {
+          "Content-Type": [
+            "application/json"
+          ],
+          "User-Agent": [
+            "Go-http-client/1.1"
+          ]
+        },
+        "body": "{\"cart_id\":\"cart_1\",\"charge_id\":\"ch_1\",\"sku\":\"mug-blue\"}"
+      },
+      "response": {
+        "status": 201,
+        "header": {
+          "Content-Type": [
+            "application/json"
+          ],
+          "Date": [
+            "Thu, 31 Dec 2026 01:32:06 GMT"
+          ]
+        },
+        "body": "{\"id\":\"ord_1\"}\n"
+      },
+      "duration_ms": 1
+    }
+  ],
+  "parallel": false,
+  "redactions": 0
+}
