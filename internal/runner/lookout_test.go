@@ -164,6 +164,65 @@ func TestSaysWhenACallNearbyIsMissed(t *testing.T) {
 	}
 }
 
+// On a busy machine, a call can come and go between two looks. Then a result can't say that
+// there was none.
+func TestSaysWhenItCouldNotLook(t *testing.T) {
+	was := tooLong
+	tooLong = 100 * time.Millisecond
+	t.Cleanup(func() { tooLong, list = was, listSockets })
+	for _, tt := range []struct {
+		name string
+		list func() []socket
+	}{
+		{"slow", func() []socket { time.Sleep(150 * time.Millisecond); return listSockets() }},
+		{"failing", func() []socket { return nil }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			list = tt.list
+			r, flow := setup(t, "plain", nil)
+			res, err := amplify(t, r, flow, 2)
+			if err != nil || res.Run.Status != store.StatusPass || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "couldn't see the app's connections for up to 0.") {
+				t.Errorf("amplify: %s %q, %v", res.Run.Status, res.Notes, err)
+			}
+		})
+	}
+}
+
+// A gap lasts from the start of one good look to the end of the next.
+func TestHowLongItWasBlind(t *testing.T) {
+	t.Cleanup(func() { list = listSockets })
+	ours := []socket{{local: netip.MustParseAddrPort("127.0.0.1:19090"), listening: true}}
+	const ms = time.Millisecond
+	for _, tt := range []struct {
+		name        string
+		takes       time.Duration // the third look
+		fails       int           // how many looks fail from then on
+		atLeast     time.Duration
+		mayNotReach time.Duration
+	}{
+		{"a quiet machine", 0, 0, lookEvery, 400 * ms},
+		{"one slow look", 500 * ms, 0, 500 * ms, time.Minute},
+		{"looks that fail", 0, 30, 30 * lookEvery, time.Minute},
+	} {
+		looks := 0
+		list = func() []socket {
+			looks++
+			if looks == 3 {
+				time.Sleep(tt.takes)
+			}
+			if looks >= 3 && looks < 3+tt.fails {
+				return nil
+			}
+			return ours
+		}
+		stop := watchConnections(nil, func(netip.AddrPort) bool { return false }, nil)
+		time.Sleep(700*ms + tt.takes)
+		if got := stop(); got < tt.atLeast || got >= tt.mayNotReach {
+			t.Errorf("%s: blind for %v, want %v to %v", tt.name, got, tt.atLeast, tt.mayNotReach)
+		}
+	}
+}
+
 func TestDatabaseFarAwayIsRefused(t *testing.T) {
 	pretendOutside(t)
 	r, flow := setup(t, "database", nil)
