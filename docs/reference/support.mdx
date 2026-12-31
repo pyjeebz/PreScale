@@ -32,7 +32,7 @@ On macOS, check that `record` lists every call that you expect, because PreScale
 
 On Linux and Windows, PreScale watches your app's connections from the moment it starts. It looks 50 times a second, so the first call to the internet can still arrive before your app is stopped.
 
-A call that gets past PreScale to a service on the same machine doesn't stop the run. PreScale only mentions it, and it can miss one that is very quick, or that uses a connection your app opened while it started. On a very busy machine, it can also miss a short call to the internet.
+A call that gets past PreScale to a service on the same machine doesn't stop the run. PreScale only mentions it, and it can miss one that is very quick, or that uses a connection your app opened while it started. On a very busy machine, it can also miss a short call to the internet. Versions after 0.1.0 add a note when that may have happened.
 
 ## Whose call is it
 
