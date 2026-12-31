@@ -32,6 +32,7 @@ func TestMain(m *testing.M) {
 		runTestApp(mode)
 		return
 	}
+	tooLong = time.Hour // other tests are about other notes; see TestSaysWhenItCouldNotLook
 	os.Exit(m.Run())
 }
 
