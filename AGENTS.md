@@ -147,7 +147,6 @@ It is the Vercel project `prescale`, which isn't connected to GitHub. Only `site
 - `/install` and `/install.ps1` are copies of the installers here, made when it deploys. After changing one, deploy, or people get the old one. `site/deploy.sh --check` says whether they match.
 - Anything that replaces this has to keep those two addresses, `google6807ca6b7ad051b5.html` (it proves who owns the site to Google) and the routes in `site/vercel.json`.
 - `/docs` comes from Mintlify, which builds the `docs` folder on every push to `main`.
-- `/dashboard` still belongs to the earlier PreScale. Another project serves it.
 
 ## The docs
 
