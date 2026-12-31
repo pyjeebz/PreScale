@@ -39,7 +39,7 @@ func (s *Shop) checkout(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, map[string]string{"status": "confirmed", "order_id": orderID, "charge_id": chargeID})
 }
 
-const chargeAttempts = 12
+const chargeAttempts = 3
 
 // charge takes the payment. It sends an Idempotency-Key, so a repeat can't charge
 // twice.
