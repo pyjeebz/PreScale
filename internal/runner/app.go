@@ -29,6 +29,7 @@ type process struct {
 	output *tail
 	exited chan struct{} // closed when it has ended
 	err    error         // how it ended
+	blind  time.Duration // see lookout, while it started
 }
 
 // startApp runs a command and waits until it takes requests on port. ours are PreScale's
@@ -61,7 +62,9 @@ func (r *Runner) startApp(ctx context.Context, command []string, port int, env [
 	out := watch(p, ours, p.group.kill)
 	defer func() {
 		// This also explains why the app ended, or never got ready.
-		if _, escaped := out.stop(); escaped != nil {
+		_, escaped := out.stop()
+		p.blind = out.blind
+		if escaped != nil {
 			p.stop()
 			started, err = nil, escaped
 		}
