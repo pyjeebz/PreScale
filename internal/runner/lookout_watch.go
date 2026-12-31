@@ -4,6 +4,7 @@ package runner
 
 import (
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -19,13 +20,31 @@ type socket struct {
 	holder        string // says whose it is; see holders
 }
 
+// list is a variable so that a test can make it slow, or fail.
+var list = listSockets
+
 // watchConnections calls found once for each connection made by the processes in a
 // group, except those that skip knows. old is true for those open from the start. The
-// returned function takes a last look and stops.
-func watchConnections(g *group, skip func(to netip.AddrPort) bool, found func(to netip.AddrPort, old bool)) (stop func()) {
+// returned function takes a last look and stops. It returns the longest time that a
+// connection could have been open without being seen.
+func watchConnections(g *group, skip func(to netip.AddrPort) bool, found func(to netip.AddrPort, old bool)) (stop func() time.Duration) {
 	seen := map[string]bool{}
+	last, blind := time.Now(), tooLong // last is when the latest good listing began
+	never := true                      // no look was good so far, so even a short watch saw nothing
 	look := func(old bool) {
-		sockets := listSockets()
+		began := time.Now()
+		sockets := list()
+		// Our own proxy waits for connections, so a listing without anything like that failed.
+		good := slices.ContainsFunc(sockets, func(s socket) bool { return s.listening && s.local.Addr().Is4() })
+		// The gap ends when this look does: finding out whose a connection is takes one that is still open.
+		defer func() {
+			if good && never {
+				never, blind = false, 0
+			}
+			if blind = max(blind, time.Since(last)); good {
+				last = began
+			}
+		}()
 		listeners := map[uint16]string{}
 		for _, s := range sockets {
 			if s.listening {
@@ -65,5 +84,9 @@ func watchConnections(g *group, skip func(to netip.AddrPort) bool, found func(to
 			}
 		}
 	})
-	return sync.OnceFunc(func() { close(done); wg.Wait() })
+	return sync.OnceValue(func() time.Duration {
+		close(done)
+		wg.Wait()
+		return blind
+	})
 }
