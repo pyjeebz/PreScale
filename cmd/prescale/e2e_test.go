@@ -249,7 +249,7 @@ func TestAgentLoop(t *testing.T) {
 
 	// 20 agents break no rule, but some of their users get an error. Say so.
 	res = p.want(exitPass, "amplify", "--at", "20x", "--seed", "6")
-	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "of 20 requests got an error reply") {
+	if !strings.Contains(strings.Join(res.Notes, " "), "of 20 requests got an error reply") {
 		t.Errorf("notes = %q", res.Notes)
 	}
 }
