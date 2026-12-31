@@ -35,7 +35,8 @@ type bench struct {
 	proxy    *httpseam.Proxy
 	env      []string
 	tmp      string
-	nearby   []string // notes about calls that got past the proxy
+	nearby   []string      // notes about calls that got past the proxy
+	blind    time.Duration // the longest time that one could have gone unnoticed
 
 	database *pgseam.Proxy // nil if the app has none
 	shapes   func(shape string) (ms int64, times int)
@@ -285,6 +286,7 @@ func (r *Runner) attempt(ctx context.Context, b *bench, p plan, n int) (schedule
 		return b.send(ctx, copies, request)
 	})
 	notes, escaped := out.stop()
+	b.blind = max(b.blind, app.blind, out.blind)
 	if escaped != nil {
 		return rep, escaped
 	}
