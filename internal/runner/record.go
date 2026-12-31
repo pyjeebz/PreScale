@@ -112,7 +112,7 @@ func (r *Runner) Record(ctx context.Context, o RecordOptions) (Recorded, error) 
 		return Recorded{}, envErr("", "can't save the flow: %v", err)
 	}
 	notes := append(r.recordNotes(flow), nearby...)
-	for _, note := range []string{farNote(far), r.resetNote(flow)} {
+	for _, note := range []string{blindNote(max(p.blind, out.blind)), farNote(far), r.resetNote(flow)} {
 		if note != "" {
 			notes = append(notes, note)
 		}
