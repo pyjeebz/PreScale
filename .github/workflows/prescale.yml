@@ -1,0 +1,23 @@
+name: PreScale
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write          # so that it can comment
+
+jobs:
+  prescale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go build -o shop ./examples/buggy-checkout-agent
+      - uses: pyjeebz/PreScale@v0.1.0
+        with:
+          args: amplify --at 50x --seed 1
+      - uses: pyjeebz/PreScale@v0.1.0
+        if: always()            # run it even if the first check failed
+        with:
+          args: amplify --faults webhook-dup --seed 1
